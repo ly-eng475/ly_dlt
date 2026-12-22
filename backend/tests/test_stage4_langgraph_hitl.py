@@ -16,6 +16,7 @@ def _build_client() -> TestClient:
         use_in_memory_vector_store=True,
         enable_redis=False,
         use_memory_checkpointer=True,
+        enable_scheduler=False,
     )
     return TestClient(app)
 

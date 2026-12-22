@@ -18,6 +18,8 @@ def _build_client() -> TestClient:
         database_url="sqlite+pysqlite:///:memory:",
         use_in_memory_vector_store=True,
         enable_redis=False,
+        use_memory_checkpointer=True,
+        enable_scheduler=False,
     )
     return TestClient(app)
 

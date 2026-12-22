@@ -13,7 +13,14 @@ from app.main import create_app
 
 def _build_client() -> TestClient:
     settings = Settings(_env_file=None)
-    app = create_app(settings, database_url="sqlite+pysqlite:///:memory:")
+    app = create_app(
+        settings,
+        database_url="sqlite+pysqlite:///:memory:",
+        use_in_memory_vector_store=True,
+        enable_redis=False,
+        use_memory_checkpointer=True,
+        enable_scheduler=False,
+    )
     return TestClient(app)
 
 
