@@ -1,0 +1,127 @@
+"""PBKDF2 密码哈希、JWT 签发校验与 FastAPI RBAC 权限依赖。"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import secrets
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import jwt
+from fastapi import Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings, get_settings
+from app.db.models import User
+from app.db.session import get_db
+
+ROLE_LABELS: dict[str, str] = {
+    "leasing_manager": "招商专员",
+    "approval_director": "审批主管",
+    "service_specialist": "企服专员",
+    "admin": "园区管理员",
+}
+
+_bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def hash_password(password: str, salt: str | None = None) -> str:
+    """使用 PBKDF2-HMAC-SHA256 生成带随机盐的密码哈希。"""
+    salt_hex = salt or secrets.token_hex(16)
+    derived = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        bytes.fromhex(salt_hex),
+        100_000,
+    ).hex()
+    return f"pbkdf2_sha256${salt_hex}${derived}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    """常量时间比对明文密码与存储哈希。"""
+    parts = stored_hash.split("$")
+    if len(parts) != 3 or parts[0] != "pbkdf2_sha256":
+        return False
+    expected = hash_password(password, salt=parts[1])
+    return hmac.compare_digest(expected, stored_hash)
+
+
+def _resolve_settings(request: Request) -> Settings:
+    return getattr(request.app.state, "settings", None) or get_settings()
+
+
+def create_access_token(user: User, settings: Settings) -> str:
+    """签发包含用户身份与 RBAC 角色的 JWT 访问令牌。"""
+    now = datetime.now(timezone.utc)
+    payload: dict[str, Any] = {
+        "sub": user.username,
+        "uid": user.id,
+        "role": user.role,
+        "display_name": user.display_name,
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(minutes=settings.jwt_expire_minutes)).timestamp()),
+    }
+    return jwt.encode(payload, settings.jwt_secret_key, algorithm="HS256")
+
+
+def decode_access_token(token: str, settings: Settings) -> dict[str, Any]:
+    """校验并解码 JWT 令牌，过期或签名异常时抛出 401。"""
+    try:
+        return jwt.decode(token, settings.jwt_secret_key, algorithms=["HS256"])
+    except jwt.ExpiredSignatureError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="登录令牌已过期，请重新登录",
+        ) from exc
+    except jwt.InvalidTokenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="无效的登录令牌",
+        ) from exc
+
+
+def get_current_user(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+    db: Session = Depends(get_db),
+) -> User:
+    """从 Bearer Token 解析并返回当前激活的工作人员账号。"""
+    if credentials is None or not credentials.credentials:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="缺少身份认证令牌",
+        )
+    settings = _resolve_settings(request)
+    payload = decode_access_token(credentials.credentials, settings)
+    username = payload.get("sub")
+    if not username:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="令牌中缺少用户标识",
+        )
+    user = db.scalar(select(User).where(User.username == username, User.is_active.is_(True)))
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="账号不存在或已停用",
+        )
+    return user
+
+
+def require_roles(*allowed_roles: str) -> Callable[..., User]:
+    """构建基于角色的权限校验依赖。"""
+
+    def _checker(current_user: User = Depends(get_current_user)) -> User:
+        if current_user.role not in allowed_roles:
+            allowed_labels = " / ".join(ROLE_LABELS.get(r, r) for r in allowed_roles)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"当前角色无此操作权限，需要角色：{allowed_labels}",
+            )
+        return current_user
+
+    return _checker
