@@ -98,7 +98,7 @@ async def get_system_overview(request: Request) -> SystemOverviewResponse:
             path="/mcp",
             transport="Streamable HTTP (FastMCP)",
             planned_tool_count=11,
-            status="阶段 3 挂载就绪",
+            status="运行中（11 个工具已注册）",
         ),
         agents=[
             AgentOverview(

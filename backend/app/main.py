@@ -1,19 +1,33 @@
-"""FastAPI 应用工厂与入口模块。"""
+"""FastAPI 应用工厂与入口模块（集成数据库、Milvus 政策 RAG 与 FastMCP `/mcp` 挂载）。"""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import redis
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes_auth import router as auth_router
 from app.api.routes_health import router as health_router
+from app.api.routes_mcp import router as mcp_router
 from app.api.routes_park import router as park_router
+from app.api.routes_policies import router as policies_router
 from app.core.config import Settings, get_settings
 from app.db.seed import seed_database
 from app.db.session import create_db_engine, create_session_factory, init_db
+from app.mcp_server.registry import MCPToolRegistry
+from app.mcp_server.server import build_mcp_server
+from app.mcp_server.tools import ParkToolContext
+from app.services.policy_rag import (
+    InMemoryPolicyVectorStore,
+    MilvusPolicyVectorStore,
+    PolicyRAGService,
+)
+
+logger = logging.getLogger(__name__)
 
 
 def create_app(
@@ -21,12 +35,40 @@ def create_app(
     *,
     database_url: str | None = None,
     init_db_on_startup: bool = True,
+    use_in_memory_vector_store: bool = False,
+    enable_redis: bool = True,
 ) -> FastAPI:
-    """构建并配置 FastAPI 应用实例，支持测试注入独立数据库引擎。"""
+    """构建并配置 FastAPI 应用实例，挂载标准 FastMCP Streamable HTTP 端点 `/mcp`。"""
     resolved_settings = settings or get_settings()
     effective_db_url = database_url or resolved_settings.database_url
     engine = create_db_engine(effective_db_url)
     session_factory = create_session_factory(engine)
+
+    vector_store = (
+        InMemoryPolicyVectorStore()
+        if use_in_memory_vector_store
+        else MilvusPolicyVectorStore(resolved_settings)
+    )
+    rag_service = PolicyRAGService(resolved_settings, vector_store=vector_store)
+    tool_registry = MCPToolRegistry()
+    redis_client = (
+        redis.Redis.from_url(
+            resolved_settings.redis_url,
+            socket_connect_timeout=1.5,
+            socket_timeout=1.5,
+        )
+        if enable_redis
+        else None
+    )
+    tool_context = ParkToolContext(
+        settings=resolved_settings,
+        session_factory=session_factory,
+        rag_service=rag_service,
+        registry=tool_registry,
+        redis_client=redis_client,
+    )
+    mcp_server = build_mcp_server(tool_context)
+    mcp_http_app = mcp_server.streamable_http_app()
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -34,7 +76,17 @@ def create_app(
             init_db(engine)
             with session_factory() as session:
                 seed_database(session)
-        yield
+                try:
+                    rag_service.sync_all_policies(session)
+                except Exception as exc:
+                    logger.warning("启动阶段同步政策向量库失败（后续请求仍可降级运行）: %s", exc)
+        async with mcp_server.session_manager.run():
+            yield
+        if redis_client is not None:
+            try:
+                redis_client.close()
+            except Exception:
+                pass
         engine.dispose()
 
     application = FastAPI(
@@ -46,6 +98,9 @@ def create_app(
     application.state.settings = resolved_settings
     application.state.engine = engine
     application.state.session_factory = session_factory
+    application.state.rag_service = rag_service
+    application.state.tool_context = tool_context
+    application.state.mcp_server = mcp_server
 
     application.add_middleware(
         CORSMiddleware,
@@ -58,6 +113,9 @@ def create_app(
     application.include_router(health_router)
     application.include_router(auth_router)
     application.include_router(park_router)
+    application.include_router(policies_router)
+    application.include_router(mcp_router)
+    application.mount("/mcp", mcp_http_app)
     return application
 
 
