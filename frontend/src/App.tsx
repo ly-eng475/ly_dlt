@@ -42,12 +42,12 @@ interface NavItem {
 }
 
 const ALL_NAV_ITEMS: NavItem[] = [
-  { id: 'insight', label: '经营总览', icon: BarChart3, hideForTenant: true },
+  { id: 'insight', label: '经营总览', icon: BarChart3 },
   { id: 'chat', label: '智能协同助手', icon: MessageSquareText },
   { id: 'assets', label: '空间与招商', icon: Building2 },
   { id: 'policies', label: '政策与知识库', icon: BookOpen },
   { id: 'tickets', label: '企业服务工单', icon: ClipboardCheck },
-  { id: 'settings', label: '系统管理', icon: Settings2, hideForTenant: true },
+  { id: 'settings', label: '系统管理', icon: Settings2 },
 ];
 
 function AppShell() {
@@ -70,8 +70,8 @@ function AppShell() {
     }
   }, []);
 
-  const applyDefaultTabForUser = useCallback((user: UserInfo) => {
-    setActiveTab(user.role === 'tenant_user' ? 'chat' : 'insight');
+  const applyDefaultTabForUser = useCallback(() => {
+    setActiveTab('insight');
   }, []);
 
   useEffect(() => {
@@ -102,7 +102,7 @@ function AppShell() {
         try {
           const me = await fetchMe();
           setCurrentUser(me);
-          applyDefaultTabForUser(me);
+          applyDefaultTabForUser();
           await loadSystemMeta();
           setAuthReady(true);
           return;
@@ -120,7 +120,7 @@ function AppShell() {
     const res = await switchRole(role);
     setStoredToken(res.access_token);
     setCurrentUser(res.user);
-    applyDefaultTabForUser(res.user);
+    applyDefaultTabForUser();
     await loadSystemMeta();
   }
 
@@ -128,7 +128,7 @@ function AppShell() {
     const res = await loginWithPassword(username, password);
     setStoredToken(res.access_token);
     setCurrentUser(res.user);
-    applyDefaultTabForUser(res.user);
+    applyDefaultTabForUser();
     await loadSystemMeta();
   }
 

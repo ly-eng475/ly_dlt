@@ -26,10 +26,10 @@ def _auth_header(client: TestClient, role: str) -> dict[str, str]:
 
 
 def test_policy_rag_expired_filter_permission_isolation_and_insufficient_evidence() -> None:
-    """Policy RAG 应自动过滤过期政策、对租户屏蔽内部资料、还原父块引用并在无依据时明确拒答。"""
+    """Policy RAG 应自动过滤过期政策、对非招商岗位屏蔽内部招商底价资料、还原父块引用并在无依据时明确拒答。"""
     with _build_client() as client:
         admin_h = _auth_header(client, "park_admin")
-        tenant_h = _auth_header(client, "tenant_user")
+        dispatch_h = _auth_header(client, "ops_dispatcher")
 
         # 1. 检索过期政策关键词：绝不可召回 POL-2024-99 / POL-2023-88
         exp_res = client.post(
@@ -41,7 +41,7 @@ def test_policy_rag_expired_filter_permission_isolation_and_insufficient_evidenc
         assert "POL-2024-99" not in returned_codes
         assert "POL-2023-88" not in returned_codes
 
-        # 2. 检索内部招商底价指引：总经理可见 INT-2026-01，受限租户完全不可见
+        # 2. 检索内部招商底价指引：总经理可见 INT-2026-01，物业调度员不可见
         admin_internal = client.post(
             "/api/v1/policies/search",
             headers=admin_h,
@@ -51,17 +51,17 @@ def test_policy_rag_expired_filter_permission_isolation_and_insufficient_evidenc
         assert any(h["policy_code"] == "INT-2026-01" for h in admin_internal["hits"])
         assert all(h.get("parent_content") and h.get("citation") for h in admin_internal["hits"])
 
-        tenant_internal = client.post(
+        dispatch_internal = client.post(
             "/api/v1/policies/search",
-            headers=tenant_h,
+            headers=dispatch_h,
             json={"query": "内部招商底价授权矩阵 92折 阶梯折扣"},
         ).json()
-        assert all(h["policy_code"] != "INT-2026-01" for h in tenant_internal["hits"])
+        assert all(h["policy_code"] != "INT-2026-01" for h in dispatch_internal["hits"])
 
         # 3. 检索完全无关问题：证据质检必须拦截并明确拒答
         unrelated = client.post(
             "/api/v1/policies/search",
-            headers=tenant_h,
+            headers=dispatch_h,
             json={"query": "火星殖民地宇宙飞船星际燃料采购税收优惠"},
         ).json()
         assert unrelated["evidence_sufficient"] is False
@@ -70,12 +70,11 @@ def test_policy_rag_expired_filter_permission_isolation_and_insufficient_evidenc
 
 
 def test_15_fastmcp_tools_three_security_gates_state_machine_and_tool_logs() -> None:
-    """验证 15 个 FastMCP 工具注册、/mcp/ 协议、三道安检门（入参/权限/分级）、状态机与 PG tool_call_logs。"""
+    """验证 15 个 FastMCP 工具注册、/mcp/ 协议、三道安检门（入参/岗位权限/分级）、状态机与 PG tool_call_logs。"""
     with _build_client() as client:
         admin_h = _auth_header(client, "park_admin")
         leasing_h = _auth_header(client, "leasing_manager")
         dispatch_h = _auth_header(client, "ops_dispatcher")
-        tenant_h = _auth_header(client, "tenant_user")
 
         catalog = client.get("/api/v1/mcp/tools", headers=admin_h).json()
         assert catalog["total_tools"] == 15
@@ -102,24 +101,15 @@ def test_15_fastmcp_tools_three_security_gates_state_machine_and_tool_logs() -> 
         )
         assert bad_args.status_code == 422
 
-        # 安检第 2 关：受限租户调用经营 KPI 或查别家企业被 403 拦截
+        # 安检第 2 关：内部岗位跨权拦截（物业调度员不能调用招商报价测算，招商经理不能越权派单）
         assert (
             client.post(
-                "/api/v1/mcp/tools/query_park_kpis/invoke",
-                headers=tenant_h,
-                json={"arguments": {}},
+                "/api/v1/mcp/tools/calculate_lease_plan/invoke",
+                headers=dispatch_h,
+                json={"arguments": {"unit_code": "A2-0802", "lease_months": 36}},
             ).status_code
             == 403
         )
-        assert (
-            client.post(
-                "/api/v1/mcp/tools/query_enterprise_profile/invoke",
-                headers=tenant_h,
-                json={"arguments": {"company_name": "云枢数据科技有限公司"}},
-            ).status_code
-            == 403
-        )
-        # 招商经理不能越权派单 -> 403
         assert (
             client.post(
                 "/api/v1/mcp/tools/assign_ticket/invoke",

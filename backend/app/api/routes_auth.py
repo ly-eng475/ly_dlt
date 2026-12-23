@@ -13,6 +13,7 @@ from app.core.config import Settings, get_settings
 from app.core.rate_limit import enforce_rate_limit
 from app.core.security import (
     ROLE_LABELS,
+    STAFF_ROLES,
     create_access_token,
     get_current_user,
     hash_password,
@@ -20,7 +21,7 @@ from app.core.security import (
     validate_password_strength,
     verify_password,
 )
-from app.db.models import AuditLog, Tenant, User
+from app.db.models import AuditLog, User
 from app.db.session import get_db
 
 router = APIRouter(prefix="/api/v1/auth", tags=["身份与权限"])
@@ -66,16 +67,14 @@ class CreateUserRequest(BaseModel):
     username: str = Field(min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9_\-.]+$")
     password: str = Field(min_length=8, max_length=128)
     display_name: str = Field(min_length=1, max_length=64)
-    role: Literal["park_admin", "leasing_manager", "ops_dispatcher", "tenant_user"]
+    role: Literal["park_admin", "leasing_manager", "ops_dispatcher"]
     department: str = Field(default="园区运营中心", max_length=64)
-    tenant_id: int | None = None
 
 
 class UpdateUserRequest(BaseModel):
     display_name: str | None = Field(default=None, min_length=1, max_length=64)
-    role: Literal["park_admin", "leasing_manager", "ops_dispatcher", "tenant_user"] | None = None
+    role: Literal["park_admin", "leasing_manager", "ops_dispatcher"] | None = None
     department: str | None = Field(default=None, max_length=64)
-    tenant_id: int | None = None
     is_active: bool | None = None
 
 
@@ -141,7 +140,7 @@ def get_auth_config(request: Request) -> AuthConfigResponse:
     )
 
 
-@router.get("/accounts", response_model=list[UserInfo], summary="开发环境快捷角色账号列表（生产环境禁用）")
+@router.get("/accounts", response_model=list[UserInfo], summary="开发环境园区工作人员快捷账号列表（生产环境禁用）")
 def list_staff_accounts(request: Request, db: Session = Depends(get_db)) -> list[UserInfo]:
     settings = _resolve_settings(request)
     if not settings.dev_role_switch_enabled:
@@ -149,11 +148,15 @@ def list_staff_accounts(request: Request, db: Session = Depends(get_db)) -> list
             status_code=status.HTTP_403_FORBIDDEN,
             detail="生产环境已关闭快捷角色列表接口，请使用正式账号密码登录",
         )
-    users = db.scalars(select(User).where(User.is_active.is_(True)).order_by(User.id.asc())).all()
+    users = db.scalars(
+        select(User)
+        .where(User.is_active.is_(True), User.role.in_(STAFF_ROLES))
+        .order_by(User.id.asc())
+    ).all()
     return [_to_user_info(u) for u in users]
 
 
-@router.post("/login", response_model=TokenResponse, summary="正式账号密码登录（含防爆破限流）")
+@router.post("/login", response_model=TokenResponse, summary="正式账号密码登录（仅限园区运营工作人员）")
 def login(
     payload: LoginRequest,
     request: Request,
@@ -176,11 +179,16 @@ def login(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="用户名或密码错误，或账号已被停用",
         )
+    if user.role not in STAFF_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="本系统仅限园区内部运营工作人员使用",
+        )
     token = create_access_token(user, settings)
     return TokenResponse(access_token=token, user=_to_user_info(user))
 
 
-@router.post("/switch-role", response_model=TokenResponse, summary="开发环境快捷切换角色（生产环境硬禁用）")
+@router.post("/switch-role", response_model=TokenResponse, summary="开发环境快捷切换工作人员角色（生产环境硬禁用）")
 def switch_role(
     payload: SwitchRoleRequest,
     request: Request,
@@ -191,6 +199,11 @@ def switch_role(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="生产环境已禁用免密角色切换，请通过 /api/v1/auth/login 使用正式账号密码登录",
+        )
+    if payload.role not in STAFF_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="本系统仅限园区内部运营工作人员角色使用",
         )
     user = db.scalar(select(User).where(User.role == payload.role, User.is_active.is_(True)))
     if user is None:
@@ -231,12 +244,14 @@ def change_password(
 # ==================== 管理员账号与权限管理（仅 park_admin） ====================
 
 
-@router.get("/users", response_model=list[UserInfo], summary="查询全部员工与租户账号（仅园区总经理）")
+@router.get("/users", response_model=list[UserInfo], summary="查询全部园区运营工作人员账号（仅园区总经理）")
 def list_all_users(
     db: Session = Depends(get_db),
     _: User = Depends(require_roles("park_admin")),
 ) -> list[UserInfo]:
-    users = db.scalars(select(User).order_by(User.id.asc())).all()
+    users = db.scalars(
+        select(User).where(User.role.in_(STAFF_ROLES)).order_by(User.id.asc())
+    ).all()
     return [_to_user_info(u) for u in users]
 
 
@@ -244,7 +259,7 @@ def list_all_users(
     "/users",
     response_model=UserInfo,
     status_code=status.HTTP_201_CREATED,
-    summary="新增员工或入驻企业租户账号（仅园区总经理）",
+    summary="新增园区运营工作人员账号（仅园区总经理）",
 )
 def create_user_account(
     payload: CreateUserRequest,
@@ -256,23 +271,13 @@ def create_user_account(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"账号 {username} 已存在")
     validate_password_strength(payload.password)
 
-    tenant_id = payload.tenant_id
-    if payload.role == "tenant_user":
-        if tenant_id is None or db.get(Tenant, tenant_id) is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="创建入驻企业租户账号必须绑定有效的在园企业（tenant_id）",
-            )
-    else:
-        tenant_id = None
-
     user = User(
         username=username,
         password_hash=hash_password(payload.password),
         display_name=payload.display_name.strip(),
         role=payload.role,
         department=payload.department.strip(),
-        tenant_id=tenant_id,
+        tenant_id=None,
         is_active=True,
     )
     db.add(user)
@@ -281,14 +286,14 @@ def create_user_account(
         action_type="create_user",
         operator_username=admin.username,
         target_ref=username,
-        reason=f"创建账号 {username}（角色：{ROLE_LABELS.get(payload.role, payload.role)}）",
+        reason=f"创建园区运营账号 {username}（岗位：{ROLE_LABELS.get(payload.role, payload.role)}）",
     )
     db.commit()
     db.refresh(user)
     return _to_user_info(user)
 
 
-@router.patch("/users/{user_id}", response_model=UserInfo, summary="更新账号角色、部门或启停状态（仅园区总经理）")
+@router.patch("/users/{user_id}", response_model=UserInfo, summary="更新运营人员岗位、部门或启停状态（仅园区总经理）")
 def update_user_account(
     user_id: int,
     payload: UpdateUserRequest,
@@ -296,8 +301,8 @@ def update_user_account(
     admin: User = Depends(require_roles("park_admin")),
 ) -> UserInfo:
     user = db.get(User, user_id)
-    if user is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标账号不存在")
+    if user is None or user.role not in STAFF_ROLES:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标运营账号不存在")
     if user.id == admin.id and payload.is_active is False:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="禁止停用当前登录的管理员账号")
 
@@ -310,16 +315,7 @@ def update_user_account(
         user.department = updates["department"].strip()
     if "is_active" in updates and updates["is_active"] is not None:
         user.is_active = bool(updates["is_active"])
-    if user.role == "tenant_user":
-        target_tid = updates.get("tenant_id", user.tenant_id)
-        if target_tid is None or db.get(Tenant, target_tid) is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="租户角色账号必须绑定有效的在园企业（tenant_id）",
-            )
-        user.tenant_id = target_tid
-    else:
-        user.tenant_id = None
+    user.tenant_id = None
 
     _record_auth_audit(
         db,

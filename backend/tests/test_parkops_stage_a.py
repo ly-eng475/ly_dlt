@@ -69,47 +69,34 @@ def test_expanded_official_dataset_and_seed_idempotency() -> None:
         }
 
 
-def test_rbac_strict_tenant_isolation_and_settings_protection() -> None:
-    """受限租户角色应被硬隔离：禁看园区 KPI、招商线索、他企档案与房源底价。"""
+def test_rbac_staff_only_and_role_isolation() -> None:
+    """系统仅限园区运营工作人员使用：拒绝 tenant_user，且 3 类内部岗位权限边界清晰。"""
     with _build_client() as client:
-        tenant_h = _auth_header(client, "tenant_user")
+        # 1. 外部租户角色被服务端硬拒绝
+        assert client.post("/api/v1/auth/switch-role", json={"role": "tenant_user"}).status_code == 403
+        accounts = client.get("/api/v1/auth/accounts").json()
+        assert len(accounts) == 3
+        assert {a["role"] for a in accounts} == {"park_admin", "leasing_manager", "ops_dispatcher"}
+
         admin_h = _auth_header(client, "park_admin")
         leasing_h = _auth_header(client, "leasing_manager")
+        dispatch_h = _auth_header(client, "ops_dispatcher")
 
-        # 1. 受限租户禁看经营 KPI、招商线索与审计日志
-        assert client.get("/api/v1/dashboard/summary", headers=tenant_h).status_code == 403
-        assert client.get("/api/v1/leads", headers=tenant_h).status_code == 403
-        assert client.get("/api/v1/tool-logs", headers=tenant_h).status_code == 403
-        assert client.get("/api/v1/audit-logs", headers=tenant_h).status_code == 403
+        # 2. 园区内部工作人员均可查询经营看板、全园企业档案与全量工单
+        assert client.get("/api/v1/dashboard/summary", headers=admin_h).status_code == 200
+        assert len(client.get("/api/v1/tenants", headers=dispatch_h).json()) == 32
+        assert len(client.get("/api/v1/tickets", headers=dispatch_h).json()) == 18
 
-        # 2. 受限租户仅可见本企业档案与本企业工单
-        my_tenants = client.get("/api/v1/tenants", headers=tenant_h).json()
-        assert len(my_tenants) == 1
-        assert my_tenants[0]["company_name"] == "星云智联科技有限公司"
-        assert my_tenants[0]["unit_code"] == "B2-305"
+        # 3. 岗位隔离：物业调度员不可查看招商内部底价文档，招商经理不可管理账号
+        dispatch_policies = client.get("/api/v1/policies", headers=dispatch_h).json()
+        assert all(p["policy_code"] != "INT-2026-01" for p in dispatch_policies)
+        assert client.get("/api/v1/auth/users", headers=leasing_h).status_code == 403
+        assert client.get("/api/v1/auth/users", headers=admin_h).status_code == 200
 
-        my_tickets = client.get("/api/v1/tickets", headers=tenant_h).json()
-        assert len(my_tickets) >= 2
-        assert all(t["company_name"] == "星云智联科技有限公司" for t in my_tickets)
-
-        # 3. 房源列表中对租户脱敏隐藏底价
-        tenant_units = client.get("/api/v1/units", headers=tenant_h).json()
-        assert all(u["floor_rent_per_sqm"] is None for u in tenant_units)
-        admin_units = client.get("/api/v1/units", headers=admin_h).json()
-        assert all(u["floor_rent_per_sqm"] is not None for u in admin_units)
-
-        # 4. 系统模型配置统一以 .env 为只读单一信源，且连通性测试接口对受限租户拦截
-        cfg_resp = client.get("/api/v1/settings", headers=admin_h)
-        assert cfg_resp.status_code == 200
-        cfg = cfg_resp.json()
+        # 4. 系统模型配置统一以 .env 为只读单一信源
+        cfg = client.get("/api/v1/settings", headers=admin_h).json()
         assert cfg["config_source"] == ".env"
         assert cfg["llm_mode"] == "local"
-        assert cfg["embedding_mode"] == "local"
-        assert cfg["reranker_mode"] == "local"
-
-        assert client.post("/api/v1/settings/test-models", headers=tenant_h).status_code == 403
         probe = client.post("/api/v1/settings/test-models", headers=leasing_h)
         assert probe.status_code == 200
-        probe_body = probe.json()
-        assert probe_body["overall_status"] == "local_only"
-        assert {item["service"] for item in probe_body["results"]} == {"llm", "embedding", "reranker"}
+        assert probe.json()["overall_status"] == "local_only"

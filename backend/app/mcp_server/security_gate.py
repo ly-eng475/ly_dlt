@@ -242,7 +242,7 @@ TOOL_POLICIES: dict[str, ToolPolicySpec] = {
         input_model=CreateLeasingFollowupTaskInput,
         description="【L1 本人确认写入】在 CRM 中创建正式招商带看或回访跟进任务。",
     ),
-    # Agent 3: EnterpriseServiceAgent（3 个 L0 + 4 个写工具）
+    # Agent 3: EnterpriseServiceAgent（3 个 L0 + 4 个写工具，仅限园区运营工作人员）
     "retrieve_industry_policy": ToolPolicySpec(
         name="retrieve_industry_policy",
         agent="EnterpriseServiceAgent",
@@ -250,7 +250,7 @@ TOOL_POLICIES: dict[str, ToolPolicySpec] = {
         risk_level="L0",
         requires_hitl=False,
         required_approver_roles=(),
-        allowed_caller_roles=("park_admin", "leasing_manager", "ops_dispatcher", "tenant_user"),
+        allowed_caller_roles=("park_admin", "leasing_manager", "ops_dispatcher"),
         input_model=RetrieveIndustryPolicyInput,
         description="调用 Policy RAG 混合检索引擎（过滤过期/权限 + Milvus 双路 WeightedRanker + Rerank + 父块恢复 + 证据质检）。",
     ),
@@ -261,9 +261,9 @@ TOOL_POLICIES: dict[str, ToolPolicySpec] = {
         risk_level="L0",
         requires_hitl=False,
         required_approver_roles=(),
-        allowed_caller_roles=("park_admin", "leasing_manager", "ops_dispatcher", "tenant_user"),
+        allowed_caller_roles=("park_admin", "leasing_manager", "ops_dispatcher"),
         input_model=QueryEnterpriseProfileInput,
-        description="查询在园企业档案、承租单元、物业维保服务边界及近期工单（租户角色仅限本企业）。",
+        description="查询在园企业档案、承租单元、物业维保服务边界及近期工单。",
     ),
     "query_ticket_status": ToolPolicySpec(
         name="query_ticket_status",
@@ -272,9 +272,9 @@ TOOL_POLICIES: dict[str, ToolPolicySpec] = {
         risk_level="L0",
         requires_hitl=False,
         required_approver_roles=(),
-        allowed_caller_roles=("park_admin", "leasing_manager", "ops_dispatcher", "tenant_user"),
+        allowed_caller_roles=("park_admin", "leasing_manager", "ops_dispatcher"),
         input_model=QueryTicketStatusInput,
-        description="查询统一企业服务工单中心的工单进度、派单人与当前状态（租户仅限本企业）。",
+        description="查询统一企业服务工单中心的工单进度、派单人与当前状态。",
     ),
     "create_service_ticket": ToolPolicySpec(
         name="create_service_ticket",
@@ -282,10 +282,10 @@ TOOL_POLICIES: dict[str, ToolPolicySpec] = {
         domain="企业综合服务（RAG + 统一工单）",
         risk_level="L1",
         requires_hitl=True,
-        required_approver_roles=("tenant_user", "ops_dispatcher", "park_admin", "leasing_manager"),
-        allowed_caller_roles=("park_admin", "leasing_manager", "ops_dispatcher", "tenant_user"),
+        required_approver_roles=("ops_dispatcher", "park_admin", "leasing_manager"),
+        allowed_caller_roles=("park_admin", "leasing_manager", "ops_dispatcher"),
         input_model=CreateServiceTicketInput,
-        description="【L1 本人确认写入】校验企业身份与物业范围后提交统一服务工单（政策申请/企服诉求/故障报修）。",
+        description="【L1 本人确认写入】核验在园企业身份与物业维保范围后代登记统一服务工单（政策申请/企服诉求/故障报修）。",
     ),
     "assign_ticket": ToolPolicySpec(
         name="assign_ticket",

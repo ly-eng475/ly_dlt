@@ -81,7 +81,7 @@ export function LoginPage({
             一体化园区数字运营中枢
           </h2>
           <p className="text-sm leading-relaxed text-slate-300">
-            面向园区管委会、招商团队、物业企服及入驻企业，提供实时经营看板、空间去化决策、现行政策检索与工单全生命周期协同。
+            专为园区经营管理层、产业招商团队及物业企服调度中心打造，整合实时经营看板、空间去化决策、现行政策检索与在园企业服务工单闭环。
           </p>
 
           <div className="grid grid-cols-1 gap-3 pt-2 sm:grid-cols-3">
@@ -129,7 +129,7 @@ export function LoginPage({
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-slate-900">欢迎登录</h1>
             <p className="mt-1 text-xs text-slate-500">
-              请使用园区运营账号或入驻企业服务账号登录系统
+              仅限园区内部运营工作人员使用，请输入您的工作账号与密码
             </p>
           </div>
 

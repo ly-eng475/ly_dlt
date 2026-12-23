@@ -64,13 +64,13 @@ def test_request_id_header_and_webhook_alerts_for_emergency_and_l2(monkeypatch: 
         assert health.status_code == 200
         assert health.headers.get("X-Request-ID", "").startswith("req-")
 
-        tok_tenant = client.post("/api/v1/auth/switch-role", json={"role": "tenant_user"}).json()["access_token"]
+        tok_leasing = client.post("/api/v1/auth/switch-role", json={"role": "leasing_manager"}).json()["access_token"]
         tok_dispatch = client.post("/api/v1/auth/switch-role", json={"role": "ops_dispatcher"}).json()["access_token"]
 
         # 触发紧急安全红线 -> 推送第 1 条群告警
         r_em = client.post(
             "/api/v1/chat/send",
-            headers={"Authorization": f"Bearer {tok_tenant}"},
+            headers={"Authorization": f"Bearer {tok_leasing}"},
             json={"message": "A1栋机房配电箱起火冒烟！"},
         )
         assert r_em.status_code == 201 and r_em.json()["status"] == "emergency"

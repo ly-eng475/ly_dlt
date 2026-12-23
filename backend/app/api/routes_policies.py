@@ -51,13 +51,13 @@ def _serialize_policy(p: PolicyDocument) -> dict[str, Any]:
     }
 
 
-@router.get("", summary="查询知识库文档台账（租户角色自动过滤内部文档）")
+@router.get("", summary="查询知识库文档台账（内部招商底价文档仅招商与管理层可见）")
 def list_policies(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
     stmt = select(PolicyDocument).order_by(PolicyDocument.id.asc())
-    if current_user.role == "tenant_user":
+    if current_user.role not in ("park_admin", "leasing_manager"):
         stmt = stmt.where(PolicyDocument.visibility == "public")
     return [_serialize_policy(r) for r in db.scalars(stmt).all()]
 

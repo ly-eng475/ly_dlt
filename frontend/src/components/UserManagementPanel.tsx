@@ -3,11 +3,10 @@ import { KeyRound, Lock, Plus, UserCog, X } from 'lucide-react';
 import {
   createUserAccount,
   fetchAllUsers,
-  fetchTenants,
   resetUserPassword,
   updateUserAccount,
 } from '../api/client';
-import type { Tenant, UserInfo } from '../types/domain';
+import type { UserInfo } from '../types/domain';
 import { useToast } from './ToastProvider';
 
 interface UserManagementPanelProps {
@@ -17,15 +16,13 @@ interface UserManagementPanelProps {
 export function UserManagementPanel({ currentUser }: UserManagementPanelProps) {
   const { pushToast } = useToast();
   const [users, setUsers] = useState<UserInfo[]>([]);
-  const [tenants, setTenants] = useState<Tenant[]>([]);
   const [showCreate, setShowCreate] = useState(false);
   const [form, setForm] = useState({
     username: '',
     password: '',
     display_name: '',
     role: 'leasing_manager',
-    department: '招商运营部',
-    tenant_id: '',
+    department: '产业招商部',
   });
   const [resetTarget, setResetTarget] = useState<UserInfo | null>(null);
   const [resetPwd, setResetPwd] = useState('');
@@ -36,9 +33,7 @@ export function UserManagementPanel({ currentUser }: UserManagementPanelProps) {
   async function loadData() {
     if (!isAdmin) return;
     try {
-      const [uList, tList] = await Promise.all([fetchAllUsers(), fetchTenants()]);
-      setUsers(uList);
-      setTenants(tList);
+      setUsers(await fetchAllUsers());
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '加载账号列表失败', 'error');
     }
@@ -68,15 +63,13 @@ export function UserManagementPanel({ currentUser }: UserManagementPanelProps) {
         display_name: form.display_name.trim(),
         role: form.role,
         department: form.department.trim(),
-        tenant_id: form.role === 'tenant_user' && form.tenant_id ? Number(form.tenant_id) : null,
       });
       setForm({
         username: '',
         password: '',
         display_name: '',
         role: 'leasing_manager',
-        department: '招商运营部',
-        tenant_id: '',
+        department: '产业招商部',
       });
       setShowCreate(false);
       pushToast('新账号已创建并启用');
@@ -123,10 +116,10 @@ export function UserManagementPanel({ currentUser }: UserManagementPanelProps) {
         <div>
           <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
             <UserCog className="h-4 w-4 text-indigo-600" />
-            组织成员与企业账号（共 {users.length} 个）
+            园区运营团队账号（共 {users.length} 个）
           </h3>
           <p className="mt-0.5 text-xs text-slate-500">
-            统一管理园区工作人员及入驻企业服务账号的权限与启停状态。
+            统一管理园区经营管理层、招商团队及物业企服调度人员的系统账号与岗位权限。
           </p>
         </div>
         <button
@@ -174,30 +167,13 @@ export function UserManagementPanel({ currentUser }: UserManagementPanelProps) {
             <option value="park_admin">园区总经理</option>
             <option value="leasing_manager">招商经理</option>
             <option value="ops_dispatcher">物业企服调度员</option>
-            <option value="tenant_user">入驻企业租户</option>
           </select>
-          {form.role === 'tenant_user' ? (
-            <select
-              value={form.tenant_id}
-              onChange={(e) => setForm((p) => ({ ...p, tenant_id: e.target.value }))}
-              className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs"
-              required
-            >
-              <option value="">选择绑定企业…</option>
-              {tenants.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.company_name} ({t.unit_code})
-                </option>
-              ))}
-            </select>
-          ) : (
-            <input
-              value={form.department}
-              onChange={(e) => setForm((p) => ({ ...p, department: e.target.value }))}
-              placeholder="所属部门"
-              className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs"
-            />
-          )}
+          <input
+            value={form.department}
+            onChange={(e) => setForm((p) => ({ ...p, department: e.target.value }))}
+            placeholder="所属部门"
+            className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs"
+          />
           <button
             type="submit"
             disabled={busy}

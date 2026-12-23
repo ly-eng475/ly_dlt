@@ -43,27 +43,8 @@ const STAFF_SUGGESTIONS = [
     prompt: '帮我查空置超过30天适合科技企业的空间、对应潜在企业匹配以及最新扶持政策',
   },
   {
-    title: '物业工单调度派发',
-    prompt: '把工单 TK-2026-0005 派单给张师傅',
-  },
-];
-
-const TENANT_SUGGESTIONS = [
-  {
-    title: '高新技术企业租金补贴咨询',
-    prompt: '高新技术企业入驻研发办公有什么租金补贴政策？',
-  },
-  {
-    title: '办公空间设施故障报修',
-    prompt: '我们是星云智联，B2-305 中央空调不制冷了，请帮我报修',
-  },
-  {
-    title: '查询本企业工单处理进度',
-    prompt: '帮我查询我们公司最近提交的工单进度',
-  },
-  {
-    title: '核对本企业承租与物业维保范围',
-    prompt: '帮我查看我司企业档案及物业维保覆盖范围',
+    title: '代企业登记报修或工单派发',
+    prompt: '代星云智联登记 B2-305 中央空调不制冷故障报修工单',
   },
 ];
 
@@ -104,8 +85,7 @@ export function ChatWorkbenchPage({
   const [draftFields, setDraftFields] = useState<Record<string, string>>({});
   const [decisionComment, setDecisionComment] = useState('');
 
-  const isTenant = currentUser?.role === 'tenant_user';
-  const suggestions = isTenant ? TENANT_SUGGESTIONS : STAFF_SUGGESTIONS;
+  const suggestions = STAFF_SUGGESTIONS;
 
   async function loadSessions(preferredThreadId?: string | null) {
     try {

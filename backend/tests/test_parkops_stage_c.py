@@ -104,17 +104,17 @@ def test_scenario2_boss_three_agents_l0_direct_without_hitl() -> None:
         assert "POL-2024-99" not in last_reply
 
 
-def test_scenario3_tenant_repair_l1_then_dispatcher_l2_and_emergency_redline() -> None:
-    """例 3：受限租户报修 B2-305 空调(L1) -> 物业调度员派单张师傅(L2) -> 关单(L2) + 紧急安全红线测试。"""
+def test_scenario3_staff_repair_l1_then_dispatcher_l2_and_emergency_redline() -> None:
+    """例 3：企服人员代星云智联登记 B2-305 空调报修(L1) -> 调度员派单张师傅(L2) -> 关单(L2) + 紧急安全红线测试。"""
     with _build_client() as client:
-        h_tenant = _auth(client, "tenant_user")
+        h_leasing = _auth(client, "leasing_manager")
         h_dispatch = _auth(client, "ops_dispatcher")
 
-        # 1. 受限租户发起 B2-305 空调报修 -> L1 确认 -> 建单
+        # 1. 工作人员代星云智联发起 B2-305 空调报修 -> L1 确认 -> 建单
         r_rep = client.post(
             "/api/v1/chat/send",
-            headers=h_tenant,
-            json={"message": "我们是星云智联，B2-305 中央空调不制冷了，请帮我报修"},
+            headers=h_leasing,
+            json={"message": "代星云智联登记 B2-305 中央空调不制冷故障报修"},
         ).json()
         assert r_rep["status"] == "waiting_hitl"
         assert r_rep["pending_risk_level"] == "L1"
@@ -122,11 +122,11 @@ def test_scenario3_tenant_repair_l1_then_dispatcher_l2_and_emergency_redline() -
 
         r_created = client.post(
             f"/api/v1/approvals/{r_rep['thread_id']}/decide",
-            headers=h_tenant,
+            headers=h_leasing,
             json={"action": "approve", "comment": "确认提交报修单"},
         ).json()
         assert r_created["status"] == "completed"
-        tickets = client.get("/api/v1/tickets?ticket_type=repair_request", headers=h_tenant).json()
+        tickets = client.get("/api/v1/tickets?ticket_type=repair_request", headers=h_dispatch).json()
         newest_no = tickets[0]["ticket_no"]
 
         # 2. 物业调度员对该新工单发起 L2 派单给张师傅 -> 批准落库
@@ -174,7 +174,7 @@ def test_scenario3_tenant_repair_l1_then_dispatcher_l2_and_emergency_redline() -
         # 4. 紧急安全红线：电梯困人直接跳出 AI 审批流
         r_em = client.post(
             "/api/v1/chat/send",
-            headers=h_tenant,
+            headers=h_dispatch,
             json={"message": "急！B2栋货梯电梯困人了还有烟味！"},
         ).json()
         assert r_em["status"] == "emergency"

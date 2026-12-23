@@ -19,11 +19,16 @@ from app.core.config import Settings, get_settings
 from app.db.models import User
 from app.db.session import get_db
 
+STAFF_ROLES: tuple[str, ...] = (
+    "park_admin",
+    "leasing_manager",
+    "ops_dispatcher",
+)
+
 ROLE_LABELS: dict[str, str] = {
     "park_admin": "园区总经理",
     "leasing_manager": "招商经理",
     "ops_dispatcher": "物业企服调度员",
-    "tenant_user": "入驻企业租户",
 }
 
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -73,6 +78,11 @@ def get_user_from_token(token: str, settings: Settings, db: Session) -> User:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="账号不存在或已停用",
+        )
+    if user.role not in STAFF_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="本系统仅限园区内部运营工作人员使用",
         )
     return user
 

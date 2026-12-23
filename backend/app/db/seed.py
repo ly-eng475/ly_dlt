@@ -308,13 +308,11 @@ def seed_database(session: Session) -> dict[str, int]:
         tenant_map[cname] = tenant
     session.flush()
 
-    # 4. 4 类 RBAC 账号（含受限入驻企业租户 tenant_xingyun 绑定 B2-305）
-    xingyun_tenant = tenant_map["星云智联科技有限公司"]
+    # 4. 3 类园区内部运营工作人员 RBAC 账号（系统仅限园区工作人员使用）
     staff_specs = [
         ("wang_director", "王志远", "park_admin", "园区经营管理层", None),
         ("chen_leasing", "陈明远", "leasing_manager", "产业招商部", None),
         ("zhao_dispatch", "赵建华", "ops_dispatcher", "物业与企服调度中心", None),
-        ("tenant_xingyun", "李明（星云智联）", "tenant_user", "星云智联科技有限公司 · B2-305", xingyun_tenant.id),
     ]
     user_map: dict[str, User] = {}
     for username, display_name, role, department, bound_tid in staff_specs:
@@ -332,6 +330,11 @@ def seed_database(session: Session) -> dict[str, int]:
             session.add(user)
             counts["users"] += 1
         user_map[username] = user
+
+    # 停用历史遗留的外部租户登录账号，确保仅园区运营工作人员可访问
+    legacy_tenants = session.scalars(select(User).where(User.role == "tenant_user")).all()
+    for lt in legacy_tenants:
+        lt.is_active = False
     session.flush()
 
     # 5. 12 条企业招商需求线索（含例 1 核心「星云科技」）

@@ -98,7 +98,7 @@ def test_crud_ticket_state_machine_and_excel_import_export() -> None:
     with _make_client() as client:
         h_admin = _auth(client, "park_admin")
         h_dispatch = _auth(client, "ops_dispatcher")
-        h_tenant = _auth(client, "tenant_user")
+        h_leasing = _auth(client, "leasing_manager")
 
         # 1. 下载导入模板 + 批量导入 CSV 空间单元
         tpl = client.get("/api/v1/import/template/units", headers=h_admin)
@@ -144,7 +144,7 @@ def test_crud_ticket_state_machine_and_excel_import_export() -> None:
         # 3. 工单手工建单与严格状态机流转（open 不能直接 closed，必须逐级流转）
         tk = client.post(
             "/api/v1/tickets",
-            headers=h_tenant,
+            headers=h_leasing,
             json={
                 "ticket_type": "repair_request",
                 "company_name": "星云智联科技有限公司",
@@ -201,9 +201,8 @@ def test_crud_ticket_state_machine_and_excel_import_export() -> None:
             == 200
         )
 
-        # 4. Excel / CSV 报表导出校验（租户导出空间单元不含内部底价列）
+        # 4. Excel / CSV 报表导出校验
         exp_xlsx = client.get("/api/v1/export/units?format=xlsx", headers=h_admin)
         assert exp_xlsx.status_code == 200 and len(exp_xlsx.content) > 200
-        exp_csv_tenant = client.get("/api/v1/export/units?format=csv", headers=h_tenant)
-        assert exp_csv_tenant.status_code == 200
-        assert "内部底价" not in exp_csv_tenant.text
+        exp_csv = client.get("/api/v1/export/units?format=csv", headers=h_leasing)
+        assert exp_csv.status_code == 200 and "单元编号" in exp_csv.text
