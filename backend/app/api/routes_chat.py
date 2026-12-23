@@ -85,6 +85,7 @@ def _sync_chat_from_graph(
     event_bus: WorkflowEventBus,
     *,
     append_assistant_reply: bool = True,
+    notifier: Any | None = None,
 ) -> ChatSession:
     config = {"configurable": {"thread_id": chat.thread_id}}
     pending, values = _extract_interrupt(graph, config)
@@ -125,6 +126,16 @@ def _sync_chat_from_graph(
                 "modify_round": pending.get("modify_round", 0),
             },
         )
+        if str(pending.get("risk_level")) == "L2" and notifier is not None:
+            notifier.send_alert(
+                title="🔴 园区智营罗盘 L2 审批待办提醒",
+                content=(
+                    f"- 审批动作：{pending.get('action_label')}（`{pending.get('tool_name')}`）\n"
+                    f"- 发起人：{pending.get('initiator_display_name')}（{pending.get('initiator_username')}）\n"
+                    f"- 会话线程：`{chat.thread_id}`\n"
+                    f"- 请物业企服调度员或园区总经理尽快登录工作台审批处理。"
+                ),
+            )
     else:
         final_st = str(values.get("final_status") or "completed")
         chat.status = final_st
@@ -218,7 +229,8 @@ def send_chat_message(
         config=config,
     )
 
-    chat = _sync_chat_from_graph(db, chat, graph, event_bus, append_assistant_reply=True)
+    notifier = getattr(request.app.state, "notifier", None)
+    chat = _sync_chat_from_graph(db, chat, graph, event_bus, append_assistant_reply=True, notifier=notifier)
     return _serialize_session(chat)
 
 
@@ -344,7 +356,14 @@ async def send_chat_message_stream(
             if sync_chat is None:
                 yield f"event: error\ndata: {json.dumps({'detail': '会话持久化异常'}, ensure_ascii=False)}\n\n"
                 return
-            sync_chat = _sync_chat_from_graph(sync_db, sync_chat, graph, event_bus, append_assistant_reply=True)
+            sync_chat = _sync_chat_from_graph(
+                sync_db,
+                sync_chat,
+                graph,
+                event_bus,
+                append_assistant_reply=True,
+                notifier=getattr(request.app.state, "notifier", None),
+            )
             serialized = _serialize_session(sync_chat)
 
         # 将最终答复平滑分块流式吐给前端渲染，增强响应观感
@@ -494,5 +513,6 @@ def decide_hitl_approval(
     graph.invoke(Command(resume=resume_data), config=config)
 
     # 修改回环产生新预览，确认或驳回产生最终答复
-    chat = _sync_chat_from_graph(db, chat, graph, event_bus, append_assistant_reply=True)
+    notifier = getattr(request.app.state, "notifier", None)
+    chat = _sync_chat_from_graph(db, chat, graph, event_bus, append_assistant_reply=True, notifier=notifier)
     return _serialize_session(chat)

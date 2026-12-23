@@ -32,6 +32,7 @@ from app.mcp_server.security_gate import (
 from app.mcp_server.tools import ParkToolContext, invoke_tool, verify_service_scope
 from app.services.event_bus import WorkflowEventBus
 from app.services.llm_client import ParkLLMClient
+from app.services.notifier import WebhookNotifier
 
 _EMERGENCY_KEYWORDS: tuple[str, ...] = (
     "火灾",
@@ -91,6 +92,7 @@ class ParkOpsRuntime:
     tool_ctx: ParkToolContext
     llm_client: ParkLLMClient
     event_bus: WorkflowEventBus
+    notifier: WebhookNotifier | None = None
 
 
 def _record_audit(
@@ -281,6 +283,16 @@ def build_parkops_graph(checkpointer: Any, rt: ParkOpsRuntime) -> Any:
                 arguments_snapshot={"message": state["user_message"]},
                 execution_status="alerted",
             )
+            if rt.notifier is not None:
+                rt.notifier.send_alert(
+                    title="🚨 园区紧急安全红线直通告警",
+                    content=(
+                        f"- 触发关键词：**{kw}**\n"
+                        f"- 上报人：{state['user_display_name']}（{state['username']}）\n"
+                        f"- 原文内容：{state['user_message']}\n"
+                        f"- 应急专线：{hotline}"
+                    ),
+                )
             reply = (
                 f"### 🚨 紧急安全事件直通提醒（已跳过 AI 审批流）\n\n"
                 f"系统检测到可能危及人身安全的紧急事件（关键词：**{kw}**）。按园区应急管理红线，**此类事件绝不走普通 AI 工单审批流**，请立即执行：\n\n"

@@ -22,6 +22,7 @@ from app.api.routes_mcp import router as mcp_router
 from app.api.routes_park import router as park_router
 from app.api.routes_policies import router as policies_router
 from app.core.config import Settings, get_settings
+from app.core.observability import install_observability
 from app.core.security import get_user_from_token
 from app.db.seed import seed_database
 from app.db.session import create_db_engine, create_session_factory, init_db
@@ -30,6 +31,7 @@ from app.mcp_server.server import build_mcp_server
 from app.mcp_server.tools import ParkToolContext
 from app.services.event_bus import WorkflowEventBus
 from app.services.llm_client import ParkLLMClient
+from app.services.notifier import WebhookNotifier
 from app.services.policy_rag import (
     InMemoryHybridVectorStore,
     MilvusHybridVectorStore,
@@ -132,10 +134,12 @@ def create_app(
         redis_url=resolved_settings.redis_url if enable_redis else None,
         enable_redis=enable_redis,
     )
+    notifier = WebhookNotifier(resolved_settings)
     runtime_ctx = ParkOpsRuntime(
         tool_ctx=tool_context,
         llm_client=llm_client,
         event_bus=event_bus,
+        notifier=notifier,
     )
     checkpointer_bundle = create_checkpointer(
         effective_db_url,
@@ -185,11 +189,13 @@ def create_app(
     application.state.rag_service = rag_service
     application.state.tool_context = tool_context
     application.state.llm_client = llm_client
+    application.state.notifier = notifier
     application.state.event_bus = event_bus
     application.state.checkpointer_bundle = checkpointer_bundle
     application.state.parkops_graph = parkops_graph
     application.state.mcp_server = mcp_server
 
+    install_observability(application)
     application.add_middleware(
         CORSMiddleware,
         allow_origins=resolved_settings.cors_origin_list,

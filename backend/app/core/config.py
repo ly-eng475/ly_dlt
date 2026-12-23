@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     auto_seed: bool | None = None
     rate_limit_login_per_min: int = 12
     rate_limit_chat_per_min: int = 40
+    alert_webhook_url: str = ""
 
     # PostgreSQL 配置
     postgres_host: str = "localhost"
