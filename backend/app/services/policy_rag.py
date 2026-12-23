@@ -1,4 +1,4 @@
-"""产业政策文档解析、切片、Milvus 向量存储与混合检索（RAG）服务。"""
+"""Policy RAG 知识库引擎（离线 Parent-Child 父子分块 + Milvus Dense/Sparse WeightedRanker + Rerank + 证据质检）。"""
 
 from __future__ import annotations
 
@@ -6,21 +6,31 @@ import io
 import logging
 import math
 import re
+from datetime import date
 from typing import Any, Protocol
 
 from pypdf import PdfReader
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.db.models import PolicyDocument
-from app.services.embeddings import EmbeddingService
+from app.db.models import PolicyDocument, PolicyParentChunk
+from app.services.embeddings import EmbeddingService, RerankerService
 
 logger = logging.getLogger(__name__)
 
+_QUERY_SYNONYMS: dict[str, list[str]] = {
+    "科技企业": ["人工智能", "软件信息", "高新技术企业", "专精特新"],
+    "补贴": ["租金补贴", "研发资助", "人才奖励", "扶持"],
+    "空调": ["中央空调", "风机盘管", "暖通空调", "物业维保"],
+    "报修": ["物业维保", "故障报修", "维保范围"],
+    "厂房": ["智能制造厂房", "轻型研发中试", "B2"],
+    "底价": ["内部招商底价", "阶梯折扣", "授权矩阵"],
+}
+
 
 def extract_text_from_upload(filename: str, raw_bytes: bytes) -> str:
-    """从上传的 MD / TXT / PDF 文件字节流提取纯文本。"""
+    """从上传的 MD / TXT / PDF 文档提取纯文本。"""
     lower = (filename or "").lower()
     if lower.endswith(".pdf"):
         reader = PdfReader(io.BytesIO(raw_bytes))
@@ -40,54 +50,89 @@ def extract_text_from_upload(filename: str, raw_bytes: bytes) -> str:
     raise ValueError("无法解码上传文档，请确认文件为 UTF-8 / GBK 文本或标准 PDF")
 
 
-def chunk_policy_text(text: str, chunk_size: int = 380, overlap: int = 60) -> list[str]:
-    """按标题与段落切分产业政策正文，并保留章节标题上下文。"""
+def split_parent_child_chunks(
+    text: str,
+    *,
+    parent_size: int = 520,
+    child_size: int = 180,
+    child_overlap: int = 35,
+) -> list[dict[str, Any]]:
+    """执行 Parent-Child 父子分块：父块按章节保留完整上下文，子块切小以提高检索精度。"""
     normalized = text.replace("\r\n", "\n").strip()
     if not normalized:
         return []
 
-    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", normalized) if p.strip()]
-    chunks: list[str] = []
-    current_heading = ""
-    buffer = ""
-
-    for para in paragraphs:
-        if para.startswith("#") or re.match(r"^第[一二三四五六七八九十百]+[章节条]", para):
-            lines = para.split("\n", 1)
-            current_heading = lines[0].lstrip("#").strip()
-
-        candidate = f"{buffer}\n{para}".strip() if buffer else para
-        if len(candidate) <= chunk_size:
-            buffer = candidate
+    raw_sections = re.split(r"(?=^#{1,3}\s+)", normalized, flags=re.MULTILINE)
+    parents: list[dict[str, Any]] = []
+    for sec in raw_sections:
+        sec = sec.strip()
+        if not sec:
             continue
-
-        if buffer:
-            chunks.append(buffer)
-        if len(para) <= chunk_size:
-            prefix = f"【{current_heading}】" if current_heading and current_heading not in para else ""
-            buffer = f"{prefix}{para}"
+        lines = sec.split("\n", 1)
+        if lines[0].startswith("#"):
+            section_title = lines[0].lstrip("#").strip()
         else:
-            start = 0
-            step = max(1, chunk_size - overlap)
-            while start < len(para):
-                piece = para[start : start + chunk_size].strip()
-                if piece:
-                    prefix = (
-                        f"【{current_heading}】"
-                        if current_heading and current_heading not in piece
-                        else ""
-                    )
-                    chunks.append(f"{prefix}{piece}")
-                start += step
-            buffer = ""
+            section_title = "正文条款"
 
-    if buffer:
-        chunks.append(buffer)
-    return chunks
+        if len(sec) <= parent_size:
+            parent_texts = [sec]
+        else:
+            paras = [p.strip() for p in re.split(r"\n\s*\n", sec) if p.strip()]
+            parent_texts = []
+            buf = ""
+            for p in paras:
+                cand = f"{buf}\n\n{p}".strip() if buf else p
+                if len(cand) <= parent_size:
+                    buf = cand
+                else:
+                    if buf:
+                        parent_texts.append(buf)
+                    buf = p
+            if buf:
+                parent_texts.append(buf)
+
+        for p_text in parent_texts:
+            children: list[str] = []
+            if len(p_text) <= child_size:
+                children.append(p_text)
+            else:
+                start = 0
+                step = max(1, child_size - child_overlap)
+                while start < len(p_text):
+                    piece = p_text[start : start + child_size].strip()
+                    if piece:
+                        prefix = f"【{section_title}】" if section_title not in piece else ""
+                        children.append(f"{prefix}{piece}")
+                    start += step
+            parents.append(
+                {
+                    "section_title": section_title,
+                    "parent_content": p_text,
+                    "children": children,
+                }
+            )
+    return parents
 
 
-class PolicyVectorStore(Protocol):
-    """政策向量存储抽象接口（支持真实 Milvus 与测试内存库）。"""
+def rewrite_policy_query(query: str) -> str:
+    """Query 改写与专业术语扩展，增强复杂政策/规范问答召回率。"""
+    additions: list[str] = []
+    for key, synonyms in _QUERY_SYNONYMS.items():
+        if key in query:
+            for syn in synonyms:
+                if syn not in query and syn not in additions:
+                    additions.append(syn)
+    if not additions:
+        return query.strip()
+    return f"{query.strip()} {' '.join(additions[:6])}"
+
+
+def _date_to_int(d: date) -> int:
+    return d.year * 10000 + d.month * 100 + d.day
+
+
+class HybridPolicyVectorStore(Protocol):
+    """支持 Dense + Sparse 双路检索与元数据预过滤的向量存储抽象。"""
 
     def ensure_collection(self) -> None: ...
 
@@ -95,11 +140,20 @@ class PolicyVectorStore(Protocol):
 
     def delete_policy_chunks(self, policy_id: int) -> None: ...
 
-    def search(self, query_vector: list[float], limit: int = 12) -> list[dict[str, Any]]: ...
+    def hybrid_search(
+        self,
+        dense_vector: list[float],
+        sparse_vector: dict[int, float],
+        *,
+        today_int: int,
+        allow_internal: bool,
+        doc_type: str | None = None,
+        limit: int = 12,
+    ) -> list[dict[str, Any]]: ...
 
 
-class InMemoryPolicyVectorStore:
-    """进程内余弦相似度向量存储（用于隔离单元测试）。"""
+class InMemoryHybridVectorStore:
+    """进程内 Dense Cosine + Sparse IP + WeightedRanker(0.6, 0.4) 存储（用于高速隔离测试）。"""
 
     def __init__(self) -> None:
         self._records: dict[int, dict[str, Any]] = {}
@@ -113,36 +167,60 @@ class InMemoryPolicyVectorStore:
             self._records[int(rec["chunk_id"])] = dict(rec)
 
     def delete_policy_chunks(self, policy_id: int) -> None:
-        to_delete = [cid for cid, rec in self._records.items() if rec["policy_id"] == policy_id]
-        for cid in to_delete:
+        to_del = [cid for cid, rec in self._records.items() if rec["policy_id"] == policy_id]
+        for cid in to_del:
             self._records.pop(cid, None)
 
-    def search(self, query_vector: list[float], limit: int = 12) -> list[dict[str, Any]]:
-        scored: list[tuple[float, dict[str, Any]]] = []
-        q_norm = math.sqrt(sum(v * v for v in query_vector)) or 1.0
+    def hybrid_search(
+        self,
+        dense_vector: list[float],
+        sparse_vector: dict[int, float],
+        *,
+        today_int: int,
+        allow_internal: bool,
+        doc_type: str | None = None,
+        limit: int = 12,
+    ) -> list[dict[str, Any]]:
+        q_norm = math.sqrt(sum(v * v for v in dense_vector)) or 1.0
+        scored: list[tuple[float, float, float, dict[str, Any]]] = []
         for rec in self._records.values():
-            vec = rec["vector"]
-            dot = sum(a * b for a, b in zip(query_vector, vec))
-            v_norm = math.sqrt(sum(v * v for v in vec)) or 1.0
-            score = dot / (q_norm * v_norm)
-            scored.append((score, rec))
-        scored.sort(key=lambda pair: pair[0], reverse=True)
+            # 先按有效期与权限做硬过滤
+            if rec["status"] != "active" or int(rec["expiry_date_int"]) < today_int:
+                continue
+            if not allow_internal and rec["visibility"] != "public":
+                continue
+            if doc_type and rec["doc_type"] != doc_type:
+                continue
+
+            d_vec = rec["dense_vector"]
+            d_norm = math.sqrt(sum(v * v for v in d_vec)) or 1.0
+            dense_score = max(0.0, sum(a * b for a, b in zip(dense_vector, d_vec)) / (q_norm * d_norm))
+
+            s_vec: dict[int, float] = rec["sparse_vector"]
+            sparse_score = sum(w * s_vec.get(tid, 0.0) for tid, w in sparse_vector.items())
+            hybrid_score = 0.6 * dense_score + 0.4 * min(1.0, sparse_score)
+            scored.append((hybrid_score, dense_score, sparse_score, rec))
+
+        scored.sort(key=lambda item: item[0], reverse=True)
         return [
             {
                 "policy_id": rec["policy_id"],
+                "parent_chunk_id": rec["parent_chunk_id"],
                 "policy_code": rec["policy_code"],
                 "title": rec["title"],
-                "category": rec["category"],
-                "chunk_index": rec["chunk_index"],
-                "content": rec["content"],
-                "vector_score": round(float(score), 4),
+                "doc_type": rec["doc_type"],
+                "visibility": rec["visibility"],
+                "snippet": rec["content"],
+                "dense_score": round(d_sc, 4),
+                "sparse_score": round(s_sc, 4),
+                "hybrid_score": round(h_sc, 4),
             }
-            for score, rec in scored[:limit]
+            for h_sc, d_sc, s_sc, rec in scored[:limit]
         ]
 
 
-class MilvusPolicyVectorStore:
-    """基于 pymilvus MilvusClient 的真实 Milvus 政策向量存储。"""
+class MilvusHybridVectorStore:
+    """真实 Milvus v2.4+ Dense (FLOAT_VECTOR) + Sparse (SPARSE_FLOAT_VECTOR) + WeightedRanker 双路混合存储。"""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -155,7 +233,7 @@ class MilvusPolicyVectorStore:
             from pymilvus import MilvusClient
 
             uri = f"http://{self.settings.milvus_host}:{self.settings.milvus_port}"
-            self._client = MilvusClient(uri=uri, timeout=5.0)
+            self._client = MilvusClient(uri=uri, timeout=6.0)
         return self._client
 
     def ensure_collection(self) -> None:
@@ -163,24 +241,35 @@ class MilvusPolicyVectorStore:
 
         client = self._get_client()
         if client.has_collection(self.collection_name):
-            client.load_collection(self.collection_name)
-            return
+            # 确认集合包含双路字段，否则重建兼容新版 schema
+            desc = client.describe_collection(self.collection_name)
+            field_names = {f["name"] for f in desc.get("fields", [])}
+            if {"dense_vector", "sparse_vector", "expiry_date_int", "visibility"}.issubset(field_names):
+                client.load_collection(self.collection_name)
+                return
+            client.drop_collection(self.collection_name)
 
         schema = client.create_schema(auto_id=False, enable_dynamic_field=True)
         schema.add_field(field_name="chunk_id", datatype=DataType.INT64, is_primary=True)
         schema.add_field(field_name="policy_id", datatype=DataType.INT64)
+        schema.add_field(field_name="parent_chunk_id", datatype=DataType.INT64)
         schema.add_field(field_name="policy_code", datatype=DataType.VARCHAR, max_length=64)
         schema.add_field(field_name="title", datatype=DataType.VARCHAR, max_length=256)
-        schema.add_field(field_name="category", datatype=DataType.VARCHAR, max_length=64)
-        schema.add_field(field_name="chunk_index", datatype=DataType.INT64)
-        schema.add_field(field_name="content", datatype=DataType.VARCHAR, max_length=4096)
-        schema.add_field(field_name="vector", datatype=DataType.FLOAT_VECTOR, dim=self.dim)
+        schema.add_field(field_name="doc_type", datatype=DataType.VARCHAR, max_length=64)
+        schema.add_field(field_name="visibility", datatype=DataType.VARCHAR, max_length=32)
+        schema.add_field(field_name="status", datatype=DataType.VARCHAR, max_length=32)
+        schema.add_field(field_name="expiry_date_int", datatype=DataType.INT64)
+        schema.add_field(field_name="content", datatype=DataType.VARCHAR, max_length=2048)
+        schema.add_field(field_name="dense_vector", datatype=DataType.FLOAT_VECTOR, dim=self.dim)
+        schema.add_field(field_name="sparse_vector", datatype=DataType.SPARSE_FLOAT_VECTOR)
 
         index_params = client.prepare_index_params()
+        index_params.add_index(field_name="dense_vector", index_type="FLAT", metric_type="COSINE")
         index_params.add_index(
-            field_name="vector",
-            index_type="FLAT",
-            metric_type="COSINE",
+            field_name="sparse_vector",
+            index_type="SPARSE_INVERTED_INDEX",
+            metric_type="IP",
+            params={"drop_ratio_build": 0.0},
         )
         client.create_collection(
             collection_name=self.collection_name,
@@ -199,12 +288,16 @@ class MilvusPolicyVectorStore:
             {
                 "chunk_id": int(r["chunk_id"]),
                 "policy_id": int(r["policy_id"]),
+                "parent_chunk_id": int(r["parent_chunk_id"]),
                 "policy_code": str(r["policy_code"])[:64],
                 "title": str(r["title"])[:256],
-                "category": str(r["category"])[:64],
-                "chunk_index": int(r["chunk_index"]),
-                "content": str(r["content"])[:4000],
-                "vector": [float(v) for v in r["vector"]],
+                "doc_type": str(r["doc_type"])[:64],
+                "visibility": str(r["visibility"])[:32],
+                "status": str(r["status"])[:32],
+                "expiry_date_int": int(r["expiry_date_int"]),
+                "content": str(r["content"])[:2000],
+                "dense_vector": [float(v) for v in r["dense_vector"]],
+                "sparse_vector": {int(k): float(v) for k, v in r["sparse_vector"].items()},
             }
             for r in records
         ]
@@ -217,20 +310,55 @@ class MilvusPolicyVectorStore:
             return
         client.delete(collection_name=self.collection_name, filter=f"policy_id == {int(policy_id)}")
 
-    def search(self, query_vector: list[float], limit: int = 12) -> list[dict[str, Any]]:
+    def hybrid_search(
+        self,
+        dense_vector: list[float],
+        sparse_vector: dict[int, float],
+        *,
+        today_int: int,
+        allow_internal: bool,
+        doc_type: str | None = None,
+        limit: int = 12,
+    ) -> list[dict[str, Any]]:
+        from pymilvus import AnnSearchRequest, WeightedRanker
+
         self.ensure_collection()
         client = self._get_client()
-        results = client.search(
+
+        expr_parts = ['status == "active"', f"expiry_date_int >= {int(today_int)}"]
+        if not allow_internal:
+            expr_parts.append('visibility == "public"')
+        if doc_type:
+            safe_doc_type = doc_type.replace('"', "")
+            expr_parts.append(f'doc_type == "{safe_doc_type}"')
+        expr = " and ".join(expr_parts)
+
+        dense_req = AnnSearchRequest(
+            data=[[float(v) for v in dense_vector]],
+            anns_field="dense_vector",
+            param={"metric_type": "COSINE"},
+            limit=limit,
+            expr=expr,
+        )
+        sparse_req = AnnSearchRequest(
+            data=[{int(k): float(v) for k, v in sparse_vector.items()}],
+            anns_field="sparse_vector",
+            param={"metric_type": "IP", "params": {"drop_ratio_search": 0.0}},
+            limit=limit,
+            expr=expr,
+        )
+        results = client.hybrid_search(
             collection_name=self.collection_name,
-            data=[[float(v) for v in query_vector]],
-            anns_field="vector",
+            reqs=[dense_req, sparse_req],
+            ranker=WeightedRanker(0.6, 0.4),
             limit=limit,
             output_fields=[
                 "policy_id",
+                "parent_chunk_id",
                 "policy_code",
                 "title",
-                "category",
-                "chunk_index",
+                "doc_type",
+                "visibility",
                 "content",
             ],
         )
@@ -239,192 +367,232 @@ class MilvusPolicyVectorStore:
         hits: list[dict[str, Any]] = []
         for item in results[0]:
             entity = item.get("entity", {})
-            distance = item.get("distance", 0.0)
+            score = float(item.get("distance", 0.0))
             hits.append(
                 {
                     "policy_id": int(entity.get("policy_id", 0)),
+                    "parent_chunk_id": int(entity.get("parent_chunk_id", 0)),
                     "policy_code": str(entity.get("policy_code", "")),
                     "title": str(entity.get("title", "")),
-                    "category": str(entity.get("category", "")),
-                    "chunk_index": int(entity.get("chunk_index", 0)),
-                    "content": str(entity.get("content", "")),
-                    "vector_score": round(float(distance), 4),
+                    "doc_type": str(entity.get("doc_type", "")),
+                    "visibility": str(entity.get("visibility", "public")),
+                    "snippet": str(entity.get("content", "")),
+                    "hybrid_score": round(score, 4),
                 }
             )
         return hits
 
 
 class PolicyRAGService:
-    """产业政策切片入库与混合检索服务（Milvus 向量相似度 + PG 标量过滤 + 关键词重排）。"""
+    """园区智营罗盘 Policy RAG 服务：父子分块、有效期/权限预过滤、Dense+Sparse WeightedRanker、Rerank 与证据质检。"""
 
     def __init__(
         self,
         settings: Settings,
-        vector_store: PolicyVectorStore | None = None,
+        vector_store: HybridPolicyVectorStore | None = None,
     ) -> None:
         self.settings = settings
         self.embedding = EmbeddingService(settings)
-        self.vector_store: PolicyVectorStore = vector_store or MilvusPolicyVectorStore(settings)
+        self.reranker = RerankerService(settings)
+        self.vector_store: HybridPolicyVectorStore = vector_store or MilvusHybridVectorStore(settings)
 
     def index_policy(
         self,
+        db: Session,
         policy: PolicyDocument,
         *,
         runtime_override: dict[str, str] | None = None,
-    ) -> int:
-        """切分单份政策正文并写入向量存储，返回切片数。"""
-        chunks = chunk_policy_text(policy.content)
-        if not chunks:
-            return 0
-        vectors = self.embedding.embed_texts(chunks, runtime_override=runtime_override)
+    ) -> tuple[int, int]:
+        """对单份文档执行父子分块：父块写 PG，子块双路向量化写 Milvus。"""
+        db.execute(delete(PolicyParentChunk).where(PolicyParentChunk.policy_id == policy.id))
+        db.flush()
+
+        blocks = split_parent_child_chunks(policy.content)
+        if not blocks:
+            return 0, 0
+
+        child_texts: list[str] = []
+        child_meta: list[dict[str, Any]] = []
+        expiry_int = _date_to_int(policy.expiry_date)
+
+        child_seq = 0
+        for p_idx, block in enumerate(blocks):
+            parent_row = PolicyParentChunk(
+                policy_id=policy.id,
+                parent_index=p_idx,
+                section_title=block["section_title"],
+                content=block["parent_content"],
+            )
+            db.add(parent_row)
+            db.flush()
+            for child_text in block["children"]:
+                child_texts.append(child_text)
+                child_meta.append(
+                    {
+                        "chunk_id": policy.id * 10_000 + child_seq,
+                        "policy_id": policy.id,
+                        "parent_chunk_id": parent_row.id,
+                        "policy_code": policy.policy_code,
+                        "title": policy.title,
+                        "doc_type": policy.doc_type,
+                        "visibility": policy.visibility,
+                        "status": policy.status,
+                        "expiry_date_int": expiry_int,
+                        "content": child_text,
+                    }
+                )
+                child_seq += 1
+
+        dense_vecs = self.embedding.embed_dense(child_texts, runtime_override=runtime_override)
+        sparse_vecs = self.embedding.embed_sparse(child_texts)
         records = [
-            {
-                "chunk_id": policy.id * 10_000 + idx,
-                "policy_id": policy.id,
-                "policy_code": policy.policy_code,
-                "title": policy.title,
-                "category": policy.category,
-                "chunk_index": idx,
-                "content": chunk_text,
-                "vector": vec,
-            }
-            for idx, (chunk_text, vec) in enumerate(zip(chunks, vectors))
+            {**meta, "dense_vector": d_vec, "sparse_vector": s_vec}
+            for meta, d_vec, s_vec in zip(child_meta, dense_vecs, sparse_vecs)
         ]
         self.vector_store.upsert_policy_chunks(policy.id, records)
-        return len(records)
+        policy.parent_chunk_count = len(blocks)
+        policy.child_chunk_count = len(records)
+        db.commit()
+        return len(blocks), len(records)
 
     def delete_policy(self, policy_id: int) -> None:
-        """从向量存储删除指定政策的所有切片。"""
         self.vector_store.delete_policy_chunks(policy_id)
 
-    def sync_all_policies(self, db: Session) -> int:
-        """启动时确保 PostgreSQL 中所有有效政策均已写入向量库。"""
-        policies = db.scalars(
-            select(PolicyDocument).where(PolicyDocument.status == "active").order_by(PolicyDocument.id)
-        ).all()
-        total_chunks = 0
+    def sync_all_policies(self, db: Session) -> dict[str, int]:
+        """启动时同步所有政策（含过期对照与内部资料）至父块表与 Milvus 双路集合。"""
+        policies = db.scalars(select(PolicyDocument).order_by(PolicyDocument.id.asc())).all()
+        total_parents = 0
+        total_children = 0
         for policy in policies:
-            count = self.index_policy(policy)
-            if policy.chunk_count != count:
-                policy.chunk_count = count
-            total_chunks += count
-        db.commit()
-        return total_chunks
+            p_cnt, c_cnt = self.index_policy(db, policy)
+            total_parents += p_cnt
+            total_children += c_cnt
+        return {"policies": len(policies), "parent_chunks": total_parents, "child_chunks": total_children}
 
     def search_policies(
         self,
         db: Session,
         query: str,
         *,
+        user_role: str = "park_admin",
         industry: str | None = None,
-        qualifications: list[str] | None = None,
-        building_type: str | None = None,
-        category: str | None = None,
-        top_k: int = 5,
+        doc_type: str | None = None,
+        top_k: int = 4,
         runtime_override: dict[str, str] | None = None,
-    ) -> list[dict[str, Any]]:
-        """执行混合检索并返回去重排序后的政策命中与原文条款片段。"""
-        policies = db.scalars(
-            select(PolicyDocument).where(PolicyDocument.status == "active")
-        ).all()
-        policy_by_id = {p.id: p for p in policies}
-        if not policy_by_id:
-            return []
+    ) -> dict[str, Any]:
+        """执行完整 Policy RAG 在线检索链路并返回带父块出处与证据质检的结果。"""
+        today = date.today()
+        today_int = _date_to_int(today)
+        allow_internal = user_role in ("park_admin", "leasing_manager")
 
-        query_parts = [query.strip()]
-        if industry:
-            query_parts.append(industry)
-        if qualifications:
-            query_parts.extend(qualifications)
-        if building_type:
-            query_parts.append(building_type)
-        enriched_query = " ".join(part for part in query_parts if part)
+        rewritten_query = rewrite_policy_query(query)
+        enriched_query = f"{rewritten_query} {industry or ''}".strip()
+        dense_vec = self.embedding.embed_dense([enriched_query], runtime_override=runtime_override)[0]
+        sparse_vec = self.embedding.embed_sparse([enriched_query])[0]
 
-        query_vec = self.embedding.embed_query(enriched_query, runtime_override=runtime_override)
-        raw_hits: list[dict[str, Any]] = []
-        try:
-            raw_hits = self.vector_store.search(query_vec, limit=max(16, top_k * 4))
-        except Exception as exc:
-            logger.warning("向量库检索异常，回退至数据库条款检索: %s", exc)
+        raw_hits = self.vector_store.hybrid_search(
+            dense_vec,
+            sparse_vec,
+            today_int=today_int,
+            allow_internal=allow_internal,
+            doc_type=doc_type,
+            limit=max(12, top_k * 3),
+        )
 
-        # 若向量库暂未同步或空结果，回退使用数据库全文首段
-        if not raw_hits:
-            for p in policies:
-                raw_hits.append(
-                    {
-                        "policy_id": p.id,
-                        "policy_code": p.policy_code,
-                        "title": p.title,
-                        "category": p.category,
-                        "chunk_index": 0,
-                        "content": p.content[:380],
-                        "vector_score": 0.45,
-                    }
-                )
+        # 加载有效政策元数据与父块原文，还原父块上下文并二次校验有效期与权限
+        policy_ids = list({int(h["policy_id"]) for h in raw_hits})
+        parent_ids = list({int(h["parent_chunk_id"]) for h in raw_hits if h.get("parent_chunk_id")})
 
-        # 按政策聚合最高分切片，叠加元数据匹配与关键词重叠打分
-        best_by_policy: dict[int, dict[str, Any]] = {}
-        query_terms = [t for t in re.findall(r"[\u4e00-\u9fff]{2,}|[a-zA-Z0-9]+", enriched_query)]
+        policies_map = (
+            {
+                p.id: p
+                for p in db.scalars(
+                    select(PolicyDocument).where(PolicyDocument.id.in_(policy_ids))
+                ).all()
+            }
+            if policy_ids
+            else {}
+        )
+        parents_map = (
+            {
+                pc.id: pc
+                for pc in db.scalars(
+                    select(PolicyParentChunk).where(PolicyParentChunk.id.in_(parent_ids))
+                ).all()
+            }
+            if parent_ids
+            else {}
+        )
 
+        # 按 parent_chunk_id 去重并附加父块上下文
+        dedup_candidates: dict[int, dict[str, Any]] = {}
         for hit in raw_hits:
-            pid = int(hit["policy_id"])
-            policy = policy_by_id.get(pid)
-            if policy is None:
+            pol = policies_map.get(int(hit["policy_id"]))
+            if pol is None or pol.status != "active" or pol.expiry_date < today:
                 continue
-            if category and policy.category != category:
+            if not allow_internal and pol.visibility != "public":
                 continue
-
-            # 硬条件：若指定了楼宇类型且政策限制了楼宇类型
-            if building_type and policy.applicable_building_types:
-                if building_type not in policy.applicable_building_types:
-                    continue
-
-            # 行业匹配加权/过滤
-            industries = policy.applicable_industries or []
-            industry_bonus = 0.0
             if industry:
-                if "全行业" in industries:
-                    industry_bonus = 0.12
-                elif any(industry in item or item in industry for item in industries):
-                    industry_bonus = 0.25
-                else:
-                    # 明确不匹配指定行业时跳过，避免跨业态错配
+                inds = pol.applicable_industries or []
+                if inds and "全行业" not in inds and not any(industry in item or item in industry for item in inds):
                     continue
 
-            # 资质匹配加权
-            qual_bonus = 0.0
-            if qualifications:
-                p_quals = policy.applicable_qualifications or []
-                matched_q = [q for q in qualifications if q in p_quals]
-                if matched_q:
-                    qual_bonus = 0.15 + 0.05 * min(len(matched_q), 2)
+            parent_id = int(hit.get("parent_chunk_id", 0))
+            parent_obj = parents_map.get(parent_id)
+            parent_content = parent_obj.content if parent_obj else hit["snippet"]
+            section_title = parent_obj.section_title if parent_obj else "政策正文"
 
-            # 文本关键词重叠加权
-            haystack = f"{policy.title} {hit['content']}"
-            kw_matches = sum(1 for term in query_terms if term in haystack)
-            kw_bonus = min(0.25, kw_matches * 0.04)
-
-            combined_score = round(min(0.99, max(0.05, float(hit["vector_score"]) * 0.6 + industry_bonus + qual_bonus + kw_bonus)), 4)
-
-            existing = best_by_policy.get(pid)
-            if existing is None or combined_score > existing["score"]:
-                best_by_policy[pid] = {
-                    "policy_id": policy.id,
-                    "policy_code": policy.policy_code,
-                    "title": policy.title,
-                    "category": policy.category,
-                    "snippet": hit["content"],
-                    "chunk_index": hit["chunk_index"],
-                    "score": combined_score,
-                    "vector_score": hit["vector_score"],
-                    "max_subsidy_amount": policy.max_subsidy_amount,
-                    "subsidy_rate": policy.subsidy_rate,
-                    "applicable_industries": policy.applicable_industries or [],
-                    "applicable_qualifications": policy.applicable_qualifications or [],
-                    "applicable_building_types": policy.applicable_building_types or [],
-                    "effective_date": str(policy.effective_date),
-                    "expiry_date": str(policy.expiry_date),
+            key = parent_id or pol.id
+            if key not in dedup_candidates or float(hit["hybrid_score"]) > float(
+                dedup_candidates[key]["hybrid_score"]
+            ):
+                dedup_candidates[key] = {
+                    "policy_id": pol.id,
+                    "policy_code": pol.policy_code,
+                    "title": pol.title,
+                    "doc_type": pol.doc_type,
+                    "category": pol.category,
+                    "visibility": pol.visibility,
+                    "version": pol.version,
+                    "section_title": section_title,
+                    "snippet": hit["snippet"],
+                    "parent_content": parent_content,
+                    "hybrid_score": float(hit["hybrid_score"]),
+                    "max_subsidy_amount": pol.max_subsidy_amount,
+                    "subsidy_rate": pol.subsidy_rate,
+                    "effective_date": str(pol.effective_date),
+                    "expiry_date": str(pol.expiry_date),
+                    "citation": f"《{pol.title}》（{pol.policy_code} / {pol.version} · {section_title}）",
                 }
 
-        ranked = sorted(best_by_policy.values(), key=lambda x: x["score"], reverse=True)
-        return ranked[:top_k]
+        reranked = self.reranker.rerank(
+            enriched_query,
+            list(dedup_candidates.values()),
+            runtime_override=runtime_override,
+        )
+        threshold = float(self.settings.rag_confidence_threshold)
+        qualified = [c for c in reranked if float(c.get("rerank_score", 0.0)) >= threshold][:top_k]
+
+        if not qualified:
+            return {
+                "query": query,
+                "rewritten_query": rewritten_query,
+                "evidence_sufficient": False,
+                "confidence_threshold": threshold,
+                "top_score": float(reranked[0]["rerank_score"]) if reranked else 0.0,
+                "fallback_notice": (
+                    "当前有效政策与服务规范知识库中未检索到足够依据（已自动过滤过期废止文档及无权查看的内部资料）。"
+                    "为避免误导，系统不作主观臆测，建议转接园区人工企服专员进一步核实。"
+                ),
+                "hits": [],
+            }
+
+        return {
+            "query": query,
+            "rewritten_query": rewritten_query,
+            "evidence_sufficient": True,
+            "confidence_threshold": threshold,
+            "top_score": float(qualified[0]["rerank_score"]),
+            "disclaimer": "以上内容均基于园区现行有效政策与规范原文整理，最终补贴资格以管委会正式审批公示为准。",
+            "hits": qualified,
+        }

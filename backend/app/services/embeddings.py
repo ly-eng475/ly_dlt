@@ -1,4 +1,8 @@
-"""文本向量化服务（支持外部 OpenAI 兼容 Embedding 接口与内置本地中文特征向量引擎）。"""
+"""双路向量化（BGE-M3 Dense + Sparse）与精排（BGE-Reranker-Large）服务。
+
+支持外部标准 API 接入；未配置外部 API Key 时自动使用内置本地确定性 Dense / Sparse 向量与交叉特征精排引擎，
+确保无需下载 GB 级本地权重即可在真实 Milvus 上跑通完整 Dense + Sparse WeightedRanker + Rerank 全链路。
+"""
 
 from __future__ import annotations
 
@@ -7,15 +11,16 @@ import logging
 import math
 import re
 import struct
-from typing import Sequence
+from collections import Counter
+from typing import Any, Sequence
 
+import httpx
 from openai import OpenAI
 
 from app.core.config import Settings
 
 logger = logging.getLogger(__name__)
 
-# 产业园区高频领域关键词增强表，提升本地确定性中文向量的检索区分度
 _DOMAIN_KEYWORDS: tuple[str, ...] = (
     "人工智能",
     "软件信息",
@@ -23,27 +28,31 @@ _DOMAIN_KEYWORDS: tuple[str, ...] = (
     "智能制造",
     "机器人",
     "光电传感",
-    "储能",
     "生物医药",
+    "低空经济",
+    "新能源",
     "研发办公",
-    "厂房",
+    "中试厂房",
     "独栋总部",
     "租金补贴",
-    "税收返还",
     "人才奖励",
     "研发资助",
     "高新技术企业",
     "专精特新",
-    "小巨人",
     "免租期",
-    "扩租",
-    "续租",
-    "续约",
-    "落户",
-    "承重",
-    "增容",
-    "洁净车间",
-    "冠名",
+    "空置",
+    "空调",
+    "风机盘管",
+    "强弱电",
+    "给排水",
+    "物业维保",
+    "应急",
+    "消控室",
+    "底价",
+    "装修",
+    "入驻",
+    "报修",
+    "工单",
 )
 
 
@@ -56,55 +65,71 @@ def _l2_normalize(vec: list[float]) -> list[float]:
     return [round(v / norm, 6) for v in vec]
 
 
-def local_embed_text(text: str, dim: int = 256) -> list[float]:
-    """基于中文字符 1-gram/2-gram 与领域词加权特征哈希生成确定性单位向量。"""
+def _tokenize_chinese_terms(text: str) -> list[tuple[str, float]]:
     cleaned = re.sub(r"\s+", "", (text or "").lower())
-    vec = [0.0] * dim
     if not cleaned:
-        vec[0] = 1.0
-        return vec
-
+        return []
     tokens: list[tuple[str, float]] = []
-    # 中文与字母数字 1-gram / 2-gram
     for i, ch in enumerate(cleaned):
-        tokens.append((f"1:{ch}", 1.0))
+        tokens.append((f"1:{ch}", 0.8))
         if i + 1 < len(cleaned):
             tokens.append((f"2:{cleaned[i : i + 2]}", 1.8))
-
-    # 英文/数字连续词项
-    for word in re.findall(r"[a-z0-9]+", (text or "").lower()):
+    for word in re.findall(r"[a-z0-9\-_]+", (text or "").lower()):
         if len(word) >= 2:
             tokens.append((f"w:{word}", 2.2))
-
-    # 产业园区核心业务词项加权
     for kw in _DOMAIN_KEYWORDS:
         if kw in text:
-            tokens.append((f"kw:{kw}", 3.5))
+            tokens.append((f"kw:{kw}", 3.6))
+    return tokens
 
+
+def local_embed_dense(text: str, dim: int = 256) -> list[float]:
+    """生成确定性 L2 归一化稠密向量（供 Milvus FLOAT_VECTOR COSINE 检索）。"""
+    vec = [0.0] * dim
+    tokens = _tokenize_chinese_terms(text)
+    if not tokens:
+        vec[0] = 1.0
+        return vec
     for token, weight in tokens:
         digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
         h1, h2 = struct.unpack("<II", digest)
         idx = h1 % dim
         sign = 1.0 if (h2 & 1) == 0 else -1.0
         vec[idx] += sign * weight
-
     return _l2_normalize(vec)
 
 
+def local_embed_sparse(text: str, vocab_size: int = 65536) -> dict[int, float]:
+    """生成 BGE-M3 风格的稀疏词项权重向量 {token_id: weight}（供 Milvus SPARSE_FLOAT_VECTOR IP 检索）。"""
+    tokens = _tokenize_chinese_terms(text)
+    if not tokens:
+        return {1: 1.0}
+    counter: Counter[int] = Counter()
+    for token, weight in tokens:
+        digest = hashlib.blake2b(token.encode("utf-8"), digest_size=4).digest()
+        tid = (struct.unpack("<I", digest)[0] % (vocab_size - 1)) + 1
+        counter[tid] += weight
+    # 亚线性词频缩放 + L2 归一化，匹配 BM25/SPLADE 稀疏内积语义
+    scaled = {tid: 1.0 + math.log(max(val, 1e-6)) for tid, val in counter.items()}
+    norm = math.sqrt(sum(v * v for v in scaled.values())) or 1.0
+    # 仅保留权重最高的 128 个词项以保持 Milvus 稀疏检索高效
+    top_items = sorted(scaled.items(), key=lambda kv: kv[1], reverse=True)[:128]
+    return {int(k): round(float(v / norm), 6) for k, v in top_items}
+
+
 class EmbeddingService:
-    """统一向量化入口：配置外部 Embedding API 时优先调接口，否则自动使用内置本地向量引擎。"""
+    """BGE-M3 双路向量服务（支持外部 Embedding API 与内置本地 Dense+Sparse 引擎）。"""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.dim = settings.embedding_dim
 
-    def embed_texts(
+    def embed_dense(
         self,
         texts: Sequence[str],
         *,
         runtime_override: dict[str, str] | None = None,
     ) -> list[list[float]]:
-        """批量生成固定维度 L2 归一化向量。"""
         base_url = (
             (runtime_override or {}).get("embedding_base_url")
             or self.settings.embedding_base_url
@@ -118,7 +143,7 @@ class EmbeddingService:
         model = (
             (runtime_override or {}).get("embedding_model")
             or self.settings.embedding_model
-            or "text-embedding-v3"
+            or "BAAI/bge-m3"
         ).strip()
 
         if base_url and api_key and texts:
@@ -128,22 +153,121 @@ class EmbeddingService:
                 vectors: list[list[float]] = []
                 for item in response.data:
                     raw = list(item.embedding)
-                    if len(raw) >= self.dim:
-                        adapted = raw[: self.dim]
-                    else:
-                        adapted = raw + [0.0] * (self.dim - len(raw))
+                    adapted = raw[: self.dim] if len(raw) >= self.dim else raw + [0.0] * (self.dim - len(raw))
                     vectors.append(_l2_normalize(adapted))
                 return vectors
             except Exception as exc:
-                logger.warning("外部 Embedding 接口调用失败，已回退至内置本地向量引擎: %s", exc)
+                logger.warning("外部 BGE-M3 Embedding 接口失败，已切换本地稠密向量引擎: %s", exc)
 
-        return [local_embed_text(t, dim=self.dim) for t in texts]
+        return [local_embed_dense(t, dim=self.dim) for t in texts]
 
-    def embed_query(
+    def embed_sparse(self, texts: Sequence[str]) -> list[dict[int, float]]:
+        return [local_embed_sparse(t) for t in texts]
+
+
+class RerankerService:
+    """BGE-Reranker-Large 精排服务（外部标准 Rerank API 优先，未配 Key 时启用本地交叉特征精排）。"""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+
+    def rerank(
         self,
-        text: str,
+        query: str,
+        candidates: list[dict[str, Any]],
         *,
         runtime_override: dict[str, str] | None = None,
-    ) -> list[float]:
-        """生成单条查询文本向量。"""
-        return self.embed_texts([text], runtime_override=runtime_override)[0]
+    ) -> list[dict[str, Any]]:
+        if not candidates:
+            return []
+
+        base_url = (
+            (runtime_override or {}).get("reranker_base_url")
+            or self.settings.reranker_base_url
+            or ""
+        ).strip()
+        api_key = (
+            (runtime_override or {}).get("reranker_api_key")
+            or self.settings.reranker_api_key
+            or ""
+        ).strip()
+        model = (
+            (runtime_override or {}).get("reranker_model")
+            or self.settings.reranker_model
+            or "BAAI/bge-reranker-large"
+        ).strip()
+
+        if base_url and api_key:
+            try:
+                resp = httpx.post(
+                    base_url,
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": model,
+                        "query": query,
+                        "documents": [str(c.get("parent_content") or c.get("snippet") or "") for c in candidates],
+                        "top_n": len(candidates),
+                    },
+                    timeout=12.0,
+                )
+                if resp.status_code == 200:
+                    data = resp.json().get("results") or []
+                    score_map = {int(item["index"]): float(item["relevance_score"]) for item in data}
+                    for idx, cand in enumerate(candidates):
+                        cand["rerank_score"] = round(score_map.get(idx, float(cand.get("hybrid_score", 0.0))), 4)
+                    candidates.sort(key=lambda x: x["rerank_score"], reverse=True)
+                    return candidates
+            except Exception as exc:
+                logger.warning("外部 BGE-Reranker 接口失败，已切换本地交叉特征精排: %s", exc)
+
+        # 本地确定性中文交叉精排：融合双路召回分 + 词组命中覆盖率 + 标题命中
+        q_clean = re.sub(r"\s+", "", query.lower())
+        q_bigrams = {q_clean[i : i + 2] for i in range(max(0, len(q_clean) - 1))}
+        q_terms = {t for t in re.findall(r"[\u4e00-\u9fff]{2,}|[a-z0-9\-]+", query.lower())}
+        q_domain = [kw for kw in _DOMAIN_KEYWORDS if kw in query]
+
+        for cand in candidates:
+            doc_text = f"{cand.get('title', '')} {cand.get('parent_content') or cand.get('snippet', '')}"
+            doc_lower = doc_text.lower()
+            doc_clean = re.sub(r"\s+", "", doc_lower)
+
+            bigram_overlap = (
+                sum(1 for bg in q_bigrams if bg in doc_clean) / max(len(q_bigrams), 1)
+                if q_bigrams
+                else 0.0
+            )
+            term_overlap = (
+                sum(1 for tm in q_terms if tm in doc_lower) / max(len(q_terms), 1)
+                if q_terms
+                else 0.0
+            )
+            domain_hit = (
+                sum(1 for kw in q_domain if kw in doc_text) / max(len(q_domain), 1)
+                if q_domain
+                else 0.0
+            )
+            title_bonus = 0.08 if any(tm in str(cand.get("title", "")).lower() for tm in q_terms) else 0.0
+            hybrid_raw = float(cand.get("hybrid_score", 0.0))
+
+            # 若语义、词组、双字完全零重叠，强压分数触发证据质检拒答
+            if bigram_overlap < 0.06 and term_overlap == 0.0 and domain_hit == 0.0:
+                final_score = round(min(0.22, hybrid_raw * 0.25), 4)
+            else:
+                final_score = round(
+                    min(
+                        0.99,
+                        hybrid_raw * 0.42
+                        + bigram_overlap * 0.28
+                        + term_overlap * 0.16
+                        + domain_hit * 0.16
+                        + title_bonus,
+                    ),
+                    4,
+                )
+            cand["rerank_score"] = final_score
+
+        candidates.sort(key=lambda x: x["rerank_score"], reverse=True)
+        return candidates
