@@ -1,9 +1,8 @@
-"""大模型推理客户端（支持 OpenAI 兼容外部 API 与内置本地确定性推理引擎）。"""
+"""园区智营罗盘（ParkOps Agent）大模型客户端（OpenAI 兼容接口优先，内置本地确定性汇总兜底）。"""
 
 from __future__ import annotations
 
 import logging
-from datetime import date
 from typing import Any
 
 from openai import OpenAI
@@ -16,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 
 class ParkLLMClient:
-    """园区多 Agent 共享大模型客户端，支持按系统设置热切换外部 API 与内置本地引擎。"""
+    """支持按系统配置热切换外部 OpenAI 兼容 API 与内置本地引擎。"""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -27,162 +26,186 @@ class ParkLLMClient:
         system_prompt: str,
         user_prompt: str,
         *,
-        max_tokens: int = 1200,
+        max_tokens: int = 800,
     ) -> str | None:
         if db is not None:
             cfg = get_effective_runtime_config(self.settings, db)
-            base_url = cfg["llm_base_url"]
-            api_key = cfg["llm_api_key"]
-            model = cfg["llm_model"]
+            base_url, api_key, model = cfg["llm_base_url"], cfg["llm_api_key"], cfg["llm_model"]
         else:
             base_url = self.settings.llm_base_url.strip()
             api_key = self.settings.llm_api_key.strip()
             model = self.settings.llm_model.strip() or "deepseek-chat"
-
         if not (base_url and api_key):
             return None
-
         try:
-            client = OpenAI(api_key=api_key, base_url=base_url, timeout=25.0)
+            client = OpenAI(api_key=api_key, base_url=base_url, timeout=20.0)
             resp = client.chat.completions.create(
                 model=model,
                 messages=[
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
                 ],
-                temperature=0.3,
+                temperature=0.2,
                 max_tokens=max_tokens,
             )
-            content = resp.choices[0].message.content if resp.choices else None
-            return content.strip() if content else None
+            text = resp.choices[0].message.content if resp.choices else None
+            return text.strip() if text else None
         except Exception as exc:
-            logger.warning("外部大模型 API 调用失败，已安全切换内置本地引擎生成: %s", exc)
+            logger.warning("外部大模型 API 调用失败，已安全切换本地确定性汇总引擎: %s", exc)
             return None
 
-    def generate_leasing_proposal(
+    def synthesize_supervisor_reply(
         self,
         *,
-        lead: dict[str, Any],
-        selected_unit: dict[str, Any],
-        policies: list[dict[str, Any]],
-        subsidy: dict[str, Any],
-        quote: dict[str, Any],
-        compliance_note: str = "",
+        user_message: str,
+        active_agents: list[str],
+        outputs: dict[str, Any],
+        pending_write: dict[str, Any] | None = None,
         db: Session | None = None,
     ) -> str:
-        """生成结构化 Markdown 版《星河智谷产业园定制招商入驻方案书》。"""
-        quals = "、".join(lead.get("qualifications") or []) or "一般成长型企业"
-        policy_lines = []
-        for idx, pol in enumerate(policies, start=1):
-            snippet = str(pol.get("snippet", "")).replace("\n", " ").strip()[:160]
-            policy_lines.append(
-                f"{idx}. **{pol['title']}**（编号 `{pol['policy_code']}`，类别：{pol['category']}，"
-                f"单家上限 {pol['max_subsidy_amount']:.0f} 万元）\n"
-                f"   - 条款依据：「{snippet}」"
-            )
-        policy_section = "\n".join(policy_lines) if policy_lines else "暂未匹配到特定专项补贴政策，可按园区普惠企服清单提供全流程申报辅导。"
+        """将 3 个专业 Agent 的确定性 MCP 返回结果汇总为结构化中文答复。"""
+        sections: list[str] = []
 
-        subsidy_rows = []
-        for item in subsidy.get("breakdown", []):
-            subsidy_rows.append(
-                f"| {item['policy_code']} | {item['title']} | {item['estimated_subsidy_wan']:.2f} 万元 | {item['formula']} |"
-            )
-        subsidy_table = (
-            "\n".join(subsidy_rows)
-            if subsidy_rows
-            else "| - | 暂无量化补贴测算 | 0.00 万元 | 待补充企业资质后复算 |"
-        )
+        # 1. ParkInsightAgent 经营分析结果
+        insight = outputs.get("ParkInsightAgent")
+        if insight:
+            if insight.get("blocked"):
+                sections.append(f"### 经营分析（权限拦截）\n- {insight['error']}")
+            else:
+                lines = ["### 一、园区经营与空置态势（ParkInsightAgent · L0 只读）"]
+                kpis = insight.get("kpis")
+                if kpis:
+                    lines.append(
+                        f"- **整体出租率**：`{kpis['occupancy_rate_pct']}%`（空置率 `{kpis['vacancy_rate_pct']}%`），"
+                        f"已租 **{kpis['leased_units']}/{kpis['total_units']}** 单元，在园企业 **{kpis['enterprise_count']}** 家，"
+                        f"月度租金营收约 **{kpis['monthly_rent_revenue_wan']} 万元**。"
+                    )
+                    lines.append(
+                        f"- **空置去化关注**：当前空置 **{kpis['vacant_units']}** 单元（合计 {kpis['vacant_area_sqm']}㎡），"
+                        f"其中空置超 30 天单元 **{kpis['vacant_over_30d_units']}** 个。"
+                    )
+                occ = insight.get("occupancy")
+                if occ and occ.get("buildings"):
+                    b_summary = "；".join(
+                        f"{b['building_code']}({b['occupancy_rate_pct']}%，超{occ['min_vacant_days']}天空置 {b['matched_vacant_count']}套)"
+                        for b in occ["buildings"]
+                    )
+                    lines.append(f"- **分楼宇出租与空置明细**：{b_summary}。")
+                dist = insight.get("distribution")
+                if dist and dist.get("by_industry"):
+                    top_ind = "、".join(
+                        f"{item['industry']} {item['count']} 家" for item in dist["by_industry"][:5]
+                    )
+                    lines.append(
+                        f"- **企业行业分布**：{top_ind}（累计团队 {dist['total_headcount']} 人，年营收 {dist['total_annual_revenue_wan']} 万元）。"
+                    )
+                sections.append("\n".join(lines))
 
-        local_markdown = (
-            f"# 星河智谷产业园定制招商入驻方案书\n\n"
-            f"- **目标企业**：{lead['company_name']}\n"
-            f"- **所属行业**：{lead['industry']}（资质：{quals}）\n"
-            f"- **编制日期**：{date.today().isoformat()}\n"
-            f"- **服务园区**：{self.settings.park_name}\n\n"
-            f"---\n\n"
-            f"## 一、企业需求画像与选址匹配\n\n"
-            f"结合贵司 **{lead['required_area_sqm']:.0f} ㎡** 空间需求（团队规模 {lead.get('headcount', 30)} 人，"
-            f"期望层高 ≥ {lead.get('min_floor_height_m', 3.5)} m，承重 ≥ {lead.get('min_load_kn', 3.0)} kN/㎡），"
-            f"招商方案 Agent 综合匹配推荐首选房源如下：\n\n"
-            f"| 房源编号 | 所属楼宇 | 楼宇类型 | 面积 | 层高 / 承重 | 挂牌单价 | 房源底价 |\n"
-            f"| :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n"
-            f"| **{selected_unit['unit_code']}** | {selected_unit['building_name']} | {selected_unit['building_type']} "
-            f"| {selected_unit['area_sqm']:.0f} ㎡ | {selected_unit['floor_height_m']}m / {selected_unit['load_kn']}kN/㎡ "
-            f"| {selected_unit['list_rent_per_sqm']:.2f} 元/㎡·月 | {selected_unit['floor_rent_per_sqm']:.2f} 元/㎡·月 |\n\n"
-            f"- **匹配评分**：{selected_unit.get('match_score', 90.0)} / 100\n"
-            f"- **选址亮点**：{'；'.join(selected_unit.get('reasons') or ['楼宇配套与业态高度匹配'])}\n\n"
-            f"## 二、匹配产业政策与条款依据（RAG 核验）\n\n"
-            f"{policy_section}\n\n"
-            f"### 政策补贴量化测算（预计年度合计 **{subsidy.get('total_estimated_subsidy_wan', 0.0):.2f} 万元**）\n\n"
-            f"| 政策编号 | 政策名称 | 估算年度补贴 | 测算口径 |\n"
-            f"| :--- | :--- | :--- | :--- |\n"
-            f"{subsidy_table}\n\n"
-            f"## 三、租金报价与首年净入驻成本测算\n\n"
-            f"| 测算科目 | 数值 | 说明 |\n"
-            f"| :--- | :--- | :--- |\n"
-            f"| 拟报租金单价 | **{quote['proposed_rent_per_sqm']:.2f} 元/㎡·月** | 较挂牌价让利 {quote['discount_pct']:.2f}% |\n"
-            f"| 月租金 / 月物业费 | {quote['monthly_rent_yuan']:,.2f} 元 / {quote['monthly_property_fee_yuan']:,.2f} 元 | 租期 {quote['lease_months']} 个月 |\n"
-            f"| 装修免租期 | {quote['free_months']} 个月 | 押金（两月租物合计）：{quote['deposit_yuan']:,.2f} 元 |\n"
-            f"| 首年总支出（含物业） | {quote['first_year_gross_wan']:.2f} 万元 | 扣除免租期后实付金额 |\n"
-            f"| 估算政策补贴抵扣 | -{quote['estimated_annual_subsidy_wan']:.2f} 万元 | 按命中政策条款汇总测算 |\n"
-            f"| **首年净入驻成本** | **{quote['first_year_net_wan']:.2f} 万元** | 折合净单价约 **{quote['effective_net_cost_per_sqm']:.2f} 元/㎡·月** |\n\n"
-            f"## 四、合规审查意见与入驻交付计划\n\n"
-            f"{compliance_note or '本方案符合星河智谷产业园业态准入、政策楼宇适用条件与价格授权标准。'}\n\n"
-            f"方案确认签约后，园区企服运营 Agent 将自动联动 **法务财务部、物业工程部、信息化部、企业服务部** "
-            f"拆解跨部门入驻交付工单，保障 72 小时内完成合同用印、验房交接、光纤门禁开通及首批政策申报建档。\n"
-        )
+        # 2. AssetDecisionAgent 招商匹配与测算结果
+        asset = outputs.get("AssetDecisionAgent")
+        if asset:
+            if asset.get("blocked"):
+                sections.append(f"### 招商匹配与测算（权限拦截）\n- {asset['error']}")
+            else:
+                lines = ["### 二、空置空间匹配与租赁测算（AssetDecisionAgent）"]
+                vacant = asset.get("vacant_spaces")
+                if vacant and vacant.get("spaces"):
+                    lines.append(f"- **筛选到符合条件的空置空间（共 {vacant['count']} 套，展示前 5 套）**：")
+                    for sp in vacant["spaces"][:5]:
+                        lines.append(
+                            f"  - `{sp['unit_code']}`（{sp['building_name']} · {sp['building_type']}）："
+                            f"**{sp['area_sqm']:.0f}㎡**，挂牌 {sp['list_rent_per_sqm']}元/㎡·月，已空置 **{sp['vacant_days']} 天**"
+                        )
+                matched = asset.get("match_result")
+                if matched and matched.get("recommendations"):
+                    lines.append(
+                        f"- **为「{matched['company_name']}」（{matched['industry']}，需求 {matched['required_area_sqm']:.0f}㎡）推荐房源**："
+                    )
+                    for rec in matched["recommendations"][:3]:
+                        lines.append(
+                            f"  - **`{rec['unit_code']}`**（{rec['building_name']}，{rec['area_sqm']:.0f}㎡，评分 **{rec['match_score']}**）：{'；'.join(rec['reasons'])}"
+                        )
+                plan = asset.get("lease_plan")
+                if plan and plan.get("ok"):
+                    lines.append(
+                        f"- **{plan['lease_months']} 个月租赁测算草稿（`{plan['unit_code']}`）**："
+                        f"拟测算单价 **{plan['proposed_rent_per_sqm']} 元/㎡·月**，免租 **{plan['free_months']} 个月**，"
+                        f"月租 {plan['monthly_rent_yuan']:,.0f} 元 + 月物业费 {plan['monthly_property_fee_yuan']:,.0f} 元，"
+                        f"{plan['lease_months']} 个月总支出约 **{plan['total_gross_wan']} 万元**，"
+                        f"扣除首年预估政策补贴 {plan['estimated_first_year_subsidy_wan']} 万元后净成本约 **{plan['total_net_cost_wan']} 万元**。"
+                    )
+                    lines.append(f"  > *{plan['disclaimer']}*")
+                sections.append("\n".join(lines))
 
-        # 若配置了外部大模型 API，可在严格锁定核心数值的前提下润色商务摘要
-        external_summary = self._call_external(
+        # 3. EnterpriseServiceAgent 政策 RAG、档案与统一工单结果
+        service = outputs.get("EnterpriseServiceAgent")
+        if service:
+            lines = ["### 三、企业综合服务与政策依据（EnterpriseServiceAgent）"]
+            rag = service.get("policy_rag")
+            if rag:
+                if rag.get("evidence_sufficient"):
+                    lines.append(
+                        f"- **Policy RAG 检索命中（已过滤过期与无权文档，最高精排分 {rag['top_score']:.2f}）**："
+                    )
+                    for hit in rag.get("hits", [])[:3]:
+                        excerpt = str(hit.get("parent_content") or hit.get("snippet", "")).replace("\n", " ")[:180]
+                        lines.append(f"  - **{hit['citation']}**：{excerpt}…")
+                    if rag.get("disclaimer"):
+                        lines.append(f"  > *{rag['disclaimer']}*")
+                else:
+                    lines.append(f"- **证据质检拦截（拒答兜底）**：{rag.get('fallback_notice')}")
+
+            profile = service.get("enterprise_profile")
+            if profile and profile.get("found"):
+                lines.append(
+                    f"- **企业身份核验**：{profile['company_name']}（承租 `{profile['unit_code']}` · {profile['building_name']}，"
+                    f"联系人 {profile['contact_name']}，物业维保覆盖：{'、'.join(profile['property_service_scope'][:2])}等）。"
+                )
+            elif profile and profile.get("blocked"):
+                lines.append(f"- **企业档案权限拦截**：{profile['error']}")
+
+            tickets = service.get("ticket_status")
+            if tickets and tickets.get("tickets"):
+                lines.append(f"- **统一工单进度查询（命中 {tickets['count']} 条）**：")
+                for tk in tickets["tickets"][:4]:
+                    lines.append(
+                        f"  - `{tk['ticket_no']}` [{tk['ticket_type']}] {tk['title']} → 状态：**{tk['status']}**（处理人：{tk['assignee_name']}）"
+                    )
+
+            status_upd = service.get("status_update")
+            if status_upd:
+                if status_upd.get("ok"):
+                    lines.append(
+                        f"- **工单状态已更新**：`{status_upd['ticket_no']}` 已按合法状态机流转至 **`{status_upd['status']}`**。"
+                    )
+                else:
+                    lines.append(f"- **状态流转拦截**：{status_upd.get('error')}")
+
+            if len(lines) > 1:
+                sections.append("\n".join(lines))
+
+        if pending_write:
+            risk = pending_write.get("risk_level", "L1")
+            label = pending_write.get("action_label", pending_write.get("tool_name", "写操作"))
+            if risk == "L1":
+                sections.append(
+                    f"---\n**【L1 黄灯预览 · 等待本人确认】** 已生成「{label}」操作预览并存盘至 PostgreSQL，"
+                    f"请在下方确认卡片核对参数后点击 **确认执行**、**修改重检** 或 **取消**。"
+                )
+            else:
+                sections.append(
+                    f"---\n**【L2 红灯审批 · 已进入待办队列】**「{label}」涉及内部资源调度或结案权限，已存盘等待授权管理员（物业企服调度员 / 园区总经理）审批放行。"
+                )
+
+        body = "\n\n".join(sections) if sections else "已完成本次需求分析，如需进一步筛选房源、查询政策或办理企服工单请随时告知。"
+
+        # 若配置外部大模型 API，仅补充一句简洁行动建议，绝不篡改工具数值
+        ext = self._call_external(
             db,
-            "你是星河智谷产业园资深招商顾问，请基于给定的真实房源、政策与财务测算数据，"
-            "用简洁专业的中文写出一段 120 字以内的「核心推荐理由与合作展望」，严禁编造或修改任何数字。",
-            f"企业：{lead['company_name']}（{lead['industry']}），房源：{selected_unit['unit_code']}，"
-            f"报价：{quote['proposed_rent_per_sqm']}元/㎡·月，补贴：{quote['estimated_annual_subsidy_wan']}万元，"
-            f"首年净成本：{quote['first_year_net_wan']}万元。",
-            max_tokens=300,
+            "你是园区智营罗盘 Supervisor，请基于下方已核验的真实工具结果，补充一句不超过 60 字的简洁下一步行动建议，严禁修改任何数字或单号。",
+            f"用户问题：{user_message}\n已汇总结果：{body[:1000]}",
+            max_tokens=160,
         )
-        if external_summary:
-            return f"{local_markdown}\n## 五、招商顾问综合建议\n\n{external_summary}\n"
-        return local_markdown
-
-    def generate_compliance_summary(self, compliance: dict[str, Any], db: Session | None = None) -> str:
-        """输出结构化合规审查结论。"""
-        if compliance.get("passed"):
-            return (
-                f"合规风控 Agent 审查通过：报价 {compliance['proposed_rent_per_sqm']:.2f} 元/㎡·月 "
-                f"不低于房源底价 {compliance['floor_rent_per_sqm']:.2f} 元/㎡·月，"
-                f"楼宇业态准入与纳入政策适用范围一致，可进入招商专员方案定稿确认。"
-            )
-        issues = compliance.get("issues") or []
-        warnings = compliance.get("warnings") or []
-        combined = "；".join(issues + warnings) or "存在价格或条款授权超限项"
-        return f"合规风控 Agent 触发拦截：{combined}。需流转至审批主管进行人工特批裁决。"
-
-    def generate_renewal_proposal(
-        self,
-        *,
-        tenant: dict[str, Any],
-        policies: list[dict[str, Any]],
-        quote: dict[str, Any],
-        db: Session | None = None,
-    ) -> str:
-        """为临期或扩租在园企业生成续约/扩租稳企优惠方案书。"""
-        policy_titles = "、".join(f"《{p['title']}》" for p in policies) or "园区存量稳企扶持办法"
-        expansion_line = (
-            f"- **扩租需求识别**：{tenant.get('expansion_note') or '企业存在明确扩租意向，建议同步锁定同楼栋相邻房源。'}\n"
-            if tenant.get("expansion_signal")
-            else ""
-        )
-        return (
-            f"# 星河智谷在园企业续约与稳企优惠方案\n\n"
-            f"- **在园企业**：{tenant['company_name']}（{tenant['industry']}）\n"
-            f"- **当前房源**：{tenant['unit_code']}（{tenant['building_name']}，{tenant['area_sqm']:.0f} ㎡）\n"
-            f"- **合同到期日**：{tenant['lease_end_date']}（剩余 **{tenant['days_until_expiry']} 天**）\n"
-            f"{expansion_line}\n"
-            f"## 建议续约条件\n\n"
-            f"- **建议续约单价**：{quote['proposed_rent_per_sqm']:.2f} 元/㎡·月（免租期 {quote['free_months']} 个月）\n"
-            f"- **首年净成本测算**：{quote['first_year_net_wan']:.2f} 万元（已计入 {quote['estimated_annual_subsidy_wan']:.2f} 万元政策扶持）\n"
-            f"- **匹配政策依据**：{policy_titles}\n\n"
-            f"经审批主管核准后，企服运营 Agent 将自动下发企服专员跟进工单并安排商务拜访。\n"
-        )
+        if ext:
+            return f"{body}\n\n> **智能协同建议**：{ext}"
+        return body

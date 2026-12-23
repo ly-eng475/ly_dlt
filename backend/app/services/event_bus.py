@@ -1,4 +1,4 @@
-"""基于 Redis Pub/Sub 与 PostgreSQL 轨迹持久化的多 Agent 实时事件总线。"""
+"""基于 Redis Pub/Sub、Redis 多轮会话缓存与 PostgreSQL 轨迹持久化的事件总线。"""
 
 from __future__ import annotations
 
@@ -15,13 +15,13 @@ import redis.asyncio as aioredis
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.db.models import WorkflowRun
+from app.db.models import ChatSession
 
 logger = logging.getLogger(__name__)
 
 
 class WorkflowEventBus:
-    """记录多 Agent 执行节点与 MCP 工具调用轨迹，并通过 Redis Pub/Sub 推送 SSE 事件流。"""
+    """持久化 Agent/MCP 轨迹事件至 ChatSession，同时通过 Redis 管理多轮会话上下文与 SSE 广播。"""
 
     def __init__(
         self,
@@ -33,6 +33,7 @@ class WorkflowEventBus:
         self.redis_url = redis_url
         self.enable_redis = enable_redis and bool(redis_url)
         self._sync_redis: redis.Redis | None = None
+        self._local_session_cache: dict[str, dict[str, Any]] = {}
         if self.enable_redis and redis_url:
             try:
                 self._sync_redis = redis.Redis.from_url(
@@ -45,7 +46,36 @@ class WorkflowEventBus:
 
     @staticmethod
     def channel_name(thread_id: str) -> str:
-        return f"park:workflow:{thread_id}"
+        return f"parkops:session:{thread_id}"
+
+    @staticmethod
+    def context_key(thread_id: str) -> str:
+        return f"parkops:ctx:{thread_id}"
+
+    def save_session_context(self, thread_id: str, ctx_data: dict[str, Any]) -> None:
+        """将多轮会话上下文写入 Redis（TTL 6 小时），Redis 不可达时写入进程缓存。"""
+        self._local_session_cache[thread_id] = dict(ctx_data)
+        if self._sync_redis is not None:
+            try:
+                self._sync_redis.set(
+                    self.context_key(thread_id),
+                    json.dumps(ctx_data, ensure_ascii=False),
+                    ex=21600,
+                )
+            except Exception as exc:
+                logger.debug("Redis 会话上下文写入降级: %s", exc)
+
+    def load_session_context(self, thread_id: str) -> dict[str, Any]:
+        """从 Redis 读取多轮会话状态（如上轮提及的企业、房源与工单编号）。"""
+        if self._sync_redis is not None:
+            try:
+                raw = self._sync_redis.get(self.context_key(thread_id))
+                if raw:
+                    text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+                    return json.loads(text)
+            except Exception:
+                pass
+        return dict(self._local_session_cache.get(thread_id, {}))
 
     def emit(
         self,
@@ -55,7 +85,6 @@ class WorkflowEventBus:
         summary: str,
         payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """持久化一条轨迹事件并广播至 Redis Pub/Sub。"""
         event = {
             "id": uuid.uuid4().hex[:12],
             "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -67,11 +96,11 @@ class WorkflowEventBus:
         }
 
         with self.session_factory() as db:
-            run = db.scalar(select(WorkflowRun).where(WorkflowRun.thread_id == thread_id))
-            if run is not None:
-                history = list(run.trace_events or [])
+            chat = db.scalar(select(ChatSession).where(ChatSession.thread_id == thread_id))
+            if chat is not None:
+                history = list(chat.trace_events or [])
                 history.append(event)
-                run.trace_events = history
+                chat.trace_events = history[-120:]
                 db.commit()
 
         if self._sync_redis is not None:
@@ -80,30 +109,25 @@ class WorkflowEventBus:
                     self.channel_name(thread_id),
                     json.dumps(event, ensure_ascii=False),
                 )
-            except Exception as exc:
-                logger.debug("Redis 事件发布降级忽略: %s", exc)
-
+            except Exception:
+                pass
         return event
 
     async def stream_sse(self, thread_id: str, follow_seconds: float = 0.0) -> AsyncIterator[str]:
-        """先回放数据库历史轨迹，必要时订阅 Redis 实时推送。"""
         with self.session_factory() as db:
-            run = db.scalar(select(WorkflowRun).where(WorkflowRun.thread_id == thread_id))
-            history = list(run.trace_events or []) if run is not None else []
-            status_val = run.status if run is not None else "unknown"
+            chat = db.scalar(select(ChatSession).where(ChatSession.thread_id == thread_id))
+            history = list(chat.trace_events or []) if chat is not None else []
+            status_val = chat.status if chat is not None else "unknown"
 
         for event in history:
             yield f"event: {event['event_type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
 
-        # 当工作流处于终态或等待人工审批（静默挂起）或无需长轮询时，返回 snapshot_end 便于前端平滑收尾
-        if status_val in ("completed", "rejected", "failed", "waiting_approval") or follow_seconds <= 0:
-            end_payload = {"thread_id": thread_id, "status": status_val}
-            yield f"event: stream_end\ndata: {json.dumps(end_payload, ensure_ascii=False)}\n\n"
+        if status_val in ("completed", "waiting_hitl", "rejected", "emergency", "active") or follow_seconds <= 0:
+            yield f"event: stream_end\ndata: {json.dumps({'thread_id': thread_id, 'status': status_val}, ensure_ascii=False)}\n\n"
             return
 
         if not (self.enable_redis and self.redis_url):
-            end_payload = {"thread_id": thread_id, "status": status_val}
-            yield f"event: stream_end\ndata: {json.dumps(end_payload, ensure_ascii=False)}\n\n"
+            yield f"event: stream_end\ndata: {json.dumps({'thread_id': thread_id, 'status': status_val}, ensure_ascii=False)}\n\n"
             return
 
         client = aioredis.from_url(self.redis_url)
@@ -118,10 +142,8 @@ class WorkflowEventBus:
                     text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
                     parsed = json.loads(text)
                     yield f"event: {parsed.get('event_type', 'update')}\ndata: {text}\n\n"
-                    if parsed.get("event_type") in ("workflow_completed", "hitl_interrupt"):
+                    if parsed.get("event_type") in ("turn_completed", "hitl_interrupt"):
                         break
-        except Exception as exc:
-            logger.debug("SSE Redis 订阅结束: %s", exc)
         finally:
             try:
                 await pubsub.unsubscribe(self.channel_name(thread_id))

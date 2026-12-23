@@ -223,16 +223,18 @@ class RerankerService:
             except Exception as exc:
                 logger.warning("外部 BGE-Reranker 接口失败，已切换本地交叉特征精排: %s", exc)
 
-        # 本地确定性中文交叉精排：融合双路召回分 + 词组命中覆盖率 + 标题命中
-        q_clean = re.sub(r"\s+", "", query.lower())
+        # 本地确定性中文交叉精排：融合双路召回分 + 领域词覆盖率 + 有效词组/双字重合 + 标题命中
+        q_stripped = re.sub(r"[？?！!，,。.\s的了吗呢有什么请问帮我查一下]+", " ", query.lower()).strip()
+        q_clean = re.sub(r"\s+", "", q_stripped)
         q_bigrams = {q_clean[i : i + 2] for i in range(max(0, len(q_clean) - 1))}
-        q_terms = {t for t in re.findall(r"[\u4e00-\u9fff]{2,}|[a-z0-9\-]+", query.lower())}
+        q_terms = {t for t in re.findall(r"[\u4e00-\u9fff]{2,6}|[a-z0-9\-]+", q_stripped)}
         q_domain = [kw for kw in _DOMAIN_KEYWORDS if kw in query]
 
         for cand in candidates:
             doc_text = f"{cand.get('title', '')} {cand.get('parent_content') or cand.get('snippet', '')}"
             doc_lower = doc_text.lower()
             doc_clean = re.sub(r"\s+", "", doc_lower)
+            title_lower = str(cand.get("title", "")).lower()
 
             bigram_overlap = (
                 sum(1 for bg in q_bigrams if bg in doc_clean) / max(len(q_bigrams), 1)
@@ -249,20 +251,27 @@ class RerankerService:
                 if q_domain
                 else 0.0
             )
-            title_bonus = 0.08 if any(tm in str(cand.get("title", "")).lower() for tm in q_terms) else 0.0
+            title_bonus = (
+                0.10
+                if (
+                    any(tm in title_lower for tm in q_terms)
+                    or any(kw in str(cand.get("title", "")) for kw in q_domain)
+                )
+                else 0.0
+            )
             hybrid_raw = float(cand.get("hybrid_score", 0.0))
 
-            # 若语义、词组、双字完全零重叠，强压分数触发证据质检拒答
-            if bigram_overlap < 0.06 and term_overlap == 0.0 and domain_hit == 0.0:
+            # 若无领域词命中且双字与词组均无有效重叠，强压分数触发证据质检拒答
+            if domain_hit == 0.0 and term_overlap == 0.0 and bigram_overlap < 0.14:
                 final_score = round(min(0.22, hybrid_raw * 0.25), 4)
             else:
                 final_score = round(
                     min(
                         0.99,
-                        hybrid_raw * 0.42
-                        + bigram_overlap * 0.28
-                        + term_overlap * 0.16
-                        + domain_hit * 0.16
+                        hybrid_raw * 0.36
+                        + bigram_overlap * 0.22
+                        + term_overlap * 0.14
+                        + domain_hit * 0.32
                         + title_bonus,
                     ),
                     4,
