@@ -162,6 +162,130 @@ export const fetchServiceTickets = (params?: { ticket_type?: string; status?: st
   return apiRequest<ServiceTicket[]>(`/api/v1/tickets${suffix}`);
 };
 
+// ---------- 后台 CRUD、工单手工流转与批量导入导出 ----------
+export const createUnit = (payload: {
+  building_id: number;
+  unit_code: string;
+  floor: number;
+  area_sqm: number;
+  floor_height_m: number;
+  load_kn: number;
+  list_rent_per_sqm: number;
+  floor_rent_per_sqm: number;
+  vacant_days: number;
+  tags: string[];
+}) =>
+  apiRequest<{ id: number; unit_code: string; status: string }>('/api/v1/units', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const updateUnit = (
+  unitId: number,
+  payload: { status?: string; list_rent_per_sqm?: number; vacant_days?: number },
+) =>
+  apiRequest<{ id: number; unit_code: string; status: string }>(`/api/v1/units/${unitId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+
+export const createLead = (payload: {
+  company_name: string;
+  industry: string;
+  contact_name: string;
+  contact_phone: string;
+  required_area_sqm: number;
+  budget_per_sqm: number;
+  desired_lease_months: number;
+  headcount: number;
+  expected_move_in_date: string;
+  special_requirements: string;
+}) =>
+  apiRequest<{ id: number; company_name: string; status: string }>('/api/v1/leads', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const createServiceTicketManual = (payload: {
+  ticket_type: string;
+  company_name: string;
+  unit_code: string;
+  category: string;
+  title: string;
+  description: string;
+  priority: string;
+}) =>
+  apiRequest<{ id: number; ticket_no: string; status: string }>('/api/v1/tickets', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const transitionTicketManual = (
+  ticketId: number,
+  payload: {
+    target_status: string;
+    assignee_name?: string;
+    assignee_group?: string;
+    note?: string;
+  },
+) =>
+  apiRequest<{ id: number; ticket_no: string; status: string }>(
+    `/api/v1/tickets/${ticketId}/transition`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const updatePolicy = (
+  policyId: number,
+  payload: { status?: string; visibility?: string; title?: string },
+) =>
+  apiRequest<PolicyDocument>(`/api/v1/policies/${policyId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+
+export const deletePolicy = (policyId: number) =>
+  apiRequest<{ deleted: boolean; policy_id: number }>(`/api/v1/policies/${policyId}`, {
+    method: 'DELETE',
+  });
+
+export const batchImportResource = (resource: 'units' | 'leads', file: File) => {
+  const fd = new FormData();
+  fd.append('file', file);
+  return apiRequest<{
+    resource: string;
+    imported_count: number;
+    skipped_count: number;
+    errors: string[];
+  }>(`/api/v1/import/${resource}`, {
+    method: 'POST',
+    body: fd,
+  });
+};
+
+export async function downloadAuthenticatedFile(url: string, fallbackName: string): Promise<void> {
+  const token = getStoredToken();
+  const headers = new Headers();
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const resp = await fetch(url, { headers });
+  if (!resp.ok) {
+    throw new Error(`导出下载失败 (${resp.status})`);
+  }
+  const blob = await resp.blob();
+  const objectUrl = window.URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objectUrl;
+  a.download = fallbackName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(objectUrl);
+}
+
 // ---------- Policy RAG 知识库 ----------
 export const fetchPolicies = () => apiRequest<PolicyDocument[]>('/api/v1/policies');
 export const searchPolicies = (payload: {

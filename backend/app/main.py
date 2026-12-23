@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.agents.checkpointer import create_checkpointer
 from app.agents.parkops_graph import ParkOpsRuntime, build_parkops_graph
+from app.api.routes_admin_ops import router as admin_ops_router
 from app.api.routes_auth import router as auth_router
 from app.api.routes_chat import router as chat_router
 from app.api.routes_health import router as health_router
@@ -200,6 +201,7 @@ def create_app(
     application.include_router(health_router)
     application.include_router(auth_router)
     application.include_router(park_router)
+    application.include_router(admin_ops_router)
     application.include_router(policies_router)
     application.include_router(mcp_router)
     application.include_router(chat_router)

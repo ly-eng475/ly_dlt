@@ -30,7 +30,7 @@ _QUERY_SYNONYMS: dict[str, list[str]] = {
 
 
 def extract_text_from_upload(filename: str, raw_bytes: bytes) -> str:
-    """从上传的 MD / TXT / PDF 文档提取纯文本。"""
+    """从上传的 MD / TXT / PDF / DOCX 文档提取结构化纯文本（保留 Word 标题与表格）。"""
     lower = (filename or "").lower()
     if lower.endswith(".pdf"):
         reader = PdfReader(io.BytesIO(raw_bytes))
@@ -40,6 +40,37 @@ def extract_text_from_upload(filename: str, raw_bytes: bytes) -> str:
             raise ValueError("PDF 文件未能提取到有效文本内容")
         return text
 
+    if lower.endswith(".docx"):
+        from docx import Document
+
+        doc = Document(io.BytesIO(raw_bytes))
+        blocks: list[str] = []
+        for para in doc.paragraphs:
+            content = para.text.strip()
+            if not content:
+                continue
+            style_name = (para.style.name or "").lower() if para.style else ""
+            if "heading 1" in style_name or "标题 1" in style_name:
+                blocks.append(f"# {content}")
+            elif "heading 2" in style_name or "标题 2" in style_name:
+                blocks.append(f"## {content}")
+            elif "heading" in style_name or "标题" in style_name:
+                blocks.append(f"### {content}")
+            else:
+                blocks.append(content)
+        for table in doc.tables:
+            rows_txt: list[str] = []
+            for row in table.rows:
+                cells = [c.text.strip().replace("\n", " ") for c in row.cells]
+                if any(cells):
+                    rows_txt.append(" | ".join(cells))
+            if rows_txt:
+                blocks.append("\n".join(rows_txt))
+        text = "\n\n".join(blocks).strip()
+        if not text:
+            raise ValueError("Word (.docx) 文档未能提取到有效文本内容")
+        return text
+
     for encoding in ("utf-8", "utf-8-sig", "gb18030", "gbk"):
         try:
             text = raw_bytes.decode(encoding).strip()
@@ -47,7 +78,7 @@ def extract_text_from_upload(filename: str, raw_bytes: bytes) -> str:
                 return text
         except UnicodeDecodeError:
             continue
-    raise ValueError("无法解码上传文档，请确认文件为 UTF-8 / GBK 文本或标准 PDF")
+    raise ValueError("无法解码上传文档，请确认文件为 UTF-8 / GBK 文本、Word (.docx) 或标准 PDF")
 
 
 def split_parent_child_chunks(

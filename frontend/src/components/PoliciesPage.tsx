@@ -8,7 +8,13 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import { fetchPolicies, searchPolicies, uploadPolicyFile } from '../api/client';
+import {
+  deletePolicy,
+  fetchPolicies,
+  searchPolicies,
+  updatePolicy,
+  uploadPolicyFile,
+} from '../api/client';
 import type { PolicyDocument, PolicySearchResponse, UserInfo } from '../types/domain';
 
 interface PoliciesPageProps {
@@ -223,7 +229,7 @@ export function PoliciesPage({ currentUser }: PoliciesPageProps) {
             <div className="flex items-center gap-2">
               <input
                 type="file"
-                accept=".md,.txt,.pdf"
+                accept=".md,.txt,.pdf,.docx"
                 onChange={(e) => setFile(e.target.files?.[0] ?? null)}
                 className="w-full text-[11px]"
                 required
@@ -317,6 +323,7 @@ export function PoliciesPage({ currentUser }: PoliciesPageProps) {
               <th className="px-4 py-2.5 font-medium">权限范围</th>
               <th className="px-4 py-2.5 font-medium">有效期与状态</th>
               <th className="px-4 py-2.5 font-medium">父 / 子分块数</th>
+              {!isTenant && <th className="px-4 py-2.5 font-medium">状态管理</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -362,6 +369,38 @@ export function PoliciesPage({ currentUser }: PoliciesPageProps) {
                 <td className="px-4 py-2.5 font-mono text-slate-600">
                   {p.parent_chunk_count} 父 / {p.child_chunk_count} 子
                 </td>
+                {!isTenant && (
+                  <td className="px-4 py-2.5">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await updatePolicy(p.id, {
+                            status: p.status === 'active' ? 'expired' : 'active',
+                          });
+                          setFeedback(`文档 ${p.policy_code} 状态已更新并同步 Milvus 索引。`);
+                          await loadPolicies();
+                        }}
+                        className="rounded border border-slate-200 px-2 py-0.5 text-[11px] text-slate-700 hover:bg-slate-100"
+                      >
+                        {p.status === 'active' ? '设为废止' : '恢复生效'}
+                      </button>
+                      {currentUser?.role === 'park_admin' && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await deletePolicy(p.id);
+                            setFeedback(`文档 ${p.policy_code} 及其向量索引已删除。`);
+                            await loadPolicies();
+                          }}
+                          className="rounded border border-rose-200 px-2 py-0.5 text-[11px] text-rose-700 hover:bg-rose-50"
+                        >
+                          删除
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>

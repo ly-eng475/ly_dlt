@@ -62,10 +62,20 @@ def list_policies(
     return [_serialize_policy(r) for r in db.scalars(stmt).all()]
 
 
+class PolicyUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=2, max_length=200)
+    doc_type: str | None = None
+    category: str | None = None
+    visibility: str | None = None
+    status: str | None = None
+    expiry_date: date | None = None
+    content: str | None = None
+
+
 @router.post(
     "/upload",
     status_code=status.HTTP_201_CREATED,
-    summary="上传 MD/TXT/PDF 政策或规范文档并父子分块写入 Milvus 双路集合",
+    summary="上传 MD/TXT/PDF/DOCX 政策或规范文档并父子分块写入 Milvus 双路集合",
 )
 async def upload_policy(
     request: Request,
@@ -82,8 +92,8 @@ async def upload_policy(
     _: User = Depends(require_roles("park_admin", "leasing_manager", "ops_dispatcher")),
 ) -> dict[str, Any]:
     filename = file.filename or "policy.md"
-    if not filename.lower().endswith((".md", ".txt", ".pdf")):
-        raise HTTPException(status_code=400, detail="仅支持上传 .md / .txt / .pdf 格式文档")
+    if not filename.lower().endswith((".md", ".txt", ".pdf", ".docx")):
+        raise HTTPException(status_code=400, detail="仅支持上传 .md / .txt / .pdf / .docx 格式文档")
     if db.scalar(select(PolicyDocument).where(PolicyDocument.policy_code == policy_code.strip())):
         raise HTTPException(status_code=409, detail=f"文档编号 {policy_code} 已存在")
 
@@ -143,6 +153,38 @@ def search_policies_api(
         top_k=payload.top_k,
         runtime_override=override,
     )
+
+
+@router.patch("/{policy_id}", summary="更新政策文档内容、权限或启停用状态并同步 Milvus 索引")
+def update_policy(
+    policy_id: int,
+    payload: PolicyUpdateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("park_admin", "leasing_manager")),
+) -> dict[str, Any]:
+    policy = db.get(PolicyDocument, policy_id)
+    if policy is None:
+        raise HTTPException(status_code=404, detail="文档不存在")
+
+    updates = payload.model_dump(exclude_unset=True)
+    for field in ("title", "doc_type", "category", "content"):
+        if field in updates and updates[field] is not None:
+            setattr(policy, field, str(updates[field]).strip())
+    if "visibility" in updates and updates["visibility"] in ("public", "internal"):
+        policy.visibility = str(updates["visibility"])
+    if "status" in updates and updates["status"] in ("active", "expired"):
+        policy.status = str(updates["status"])
+    if "expiry_date" in updates and updates["expiry_date"] is not None:
+        policy.expiry_date = updates["expiry_date"]
+
+    db.flush()
+    settings = getattr(request.app.state, "settings", None) or get_settings()
+    override = get_effective_runtime_config(settings, db)
+    rag: PolicyRAGService = request.app.state.rag_service
+    rag.index_policy(db, policy, runtime_override=override)
+    db.refresh(policy)
+    return _serialize_policy(policy)
 
 
 @router.delete("/{policy_id}", summary="删除政策文档及其 Milvus 双路向量索引")

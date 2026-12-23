@@ -4,11 +4,20 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  Download,
   Lock,
+  Plus,
   ShieldAlert,
   Wrench,
 } from 'lucide-react';
-import { fetchPendingApprovals, fetchServiceTickets, fetchTenants } from '../api/client';
+import {
+  createServiceTicketManual,
+  downloadAuthenticatedFile,
+  fetchPendingApprovals,
+  fetchServiceTickets,
+  fetchTenants,
+  transitionTicketManual,
+} from '../api/client';
 import type { ChatSession, ServiceTicket, Tenant, UserInfo } from '../types/domain';
 
 interface TicketsApprovalsPageProps {
@@ -40,34 +49,82 @@ export function TicketsApprovalsPage({
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [typeFilter, setTypeFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [showNewTicket, setShowNewTicket] = useState(false);
+  const [tkForm, setTkForm] = useState({
+    ticket_type: 'repair_request',
+    company_name: '',
+    unit_code: 'B2-305',
+    title: '',
+    description: '',
+    priority: 'medium',
+  });
+  const [opMsg, setOpMsg] = useState<string | null>(null);
 
   const isTenant = currentUser?.role === 'tenant_user';
+  const canDispatch =
+    currentUser?.role === 'park_admin' || currentUser?.role === 'ops_dispatcher';
+
+  async function reloadData() {
+    try {
+      const [tkList, appList, tenList] = await Promise.all([
+        fetchServiceTickets({
+          ticket_type: typeFilter || undefined,
+          status: statusFilter || undefined,
+        }),
+        fetchPendingApprovals(),
+        fetchTenants(),
+      ]);
+      setTickets(tkList);
+      setApprovals(appList);
+      setTenants(tenList);
+    } catch {
+      // 忽略瞬时请求异常
+    }
+  }
 
   useEffect(() => {
-    let active = true;
-    async function load() {
-      try {
-        const [tkList, appList, tenList] = await Promise.all([
-          fetchServiceTickets({
-            ticket_type: typeFilter || undefined,
-            status: statusFilter || undefined,
-          }),
-          fetchPendingApprovals(),
-          fetchTenants(),
-        ]);
-        if (!active) return;
-        setTickets(tkList);
-        setApprovals(appList);
-        setTenants(tenList);
-      } catch {
-        // 忽略瞬时请求异常
-      }
-    }
-    void load();
-    return () => {
-      active = false;
-    };
+    void reloadData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser?.username, typeFilter, statusFilter]);
+
+  async function handleCreateTicket(e: React.FormEvent) {
+    e.preventDefault();
+    setOpMsg(null);
+    try {
+      const res = await createServiceTicketManual({
+        ...tkForm,
+        company_name: tkForm.company_name.trim() || tenants[0]?.company_name || '在园企业',
+        category: tkForm.ticket_type === 'repair_request' ? '暖通工程' : '企业综合服务',
+      });
+      setOpMsg(`已创建工单 ${res.ticket_no}`);
+      setTkForm((p) => ({ ...p, title: '', description: '' }));
+      setShowNewTicket(false);
+      await reloadData();
+    } catch (err) {
+      setOpMsg(err instanceof Error ? err.message : '建单失败');
+    }
+  }
+
+  async function handleQuickTransition(tk: ServiceTicket, targetStatus: string) {
+    setOpMsg(null);
+    let assigneeName: string | undefined;
+    if (targetStatus === 'assigned') {
+      const input = window.prompt(`请指定工单 ${tk.ticket_no} 承接人员：`, '张师傅');
+      if (!input) return;
+      assigneeName = input.trim();
+    }
+    try {
+      await transitionTicketManual(tk.id, {
+        target_status: targetStatus,
+        assignee_name: assigneeName,
+        note: `后台操作流转至 ${targetStatus}`,
+      });
+      setOpMsg(`工单 ${tk.ticket_no} 已流转至 ${targetStatus}`);
+      await reloadData();
+    } catch (err) {
+      setOpMsg(err instanceof Error ? err.message : '状态流转失败');
+    }
+  }
 
   return (
     <div className="space-y-4">
@@ -122,9 +179,89 @@ export function TicketsApprovalsPage({
               <option value="resolved">已解决 (resolved)</option>
               <option value="closed">已结案 (closed)</option>
             </select>
+            <button
+              type="button"
+              onClick={() =>
+                void downloadAuthenticatedFile('/api/v1/export/tickets?format=xlsx', 'parkops_tickets.xlsx')
+              }
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-700 hover:bg-slate-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              导出 Excel
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowNewTicket((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 font-medium text-white hover:bg-indigo-700"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              手工建单
+            </button>
           </div>
         )}
+        {subTab === 'tenants' && (
+          <button
+            type="button"
+            onClick={() =>
+              void downloadAuthenticatedFile('/api/v1/export/tenants?format=xlsx', 'parkops_tenants.xlsx')
+            }
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
+          >
+            <Download className="h-3.5 w-3.5" />
+            导出企业台账 Excel
+          </button>
+        )}
       </div>
+
+      {opMsg && (
+        <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs text-indigo-800">
+          {opMsg}
+        </div>
+      )}
+
+      {subTab === 'tickets' && showNewTicket && (
+        <form
+          onSubmit={(e) => void handleCreateTicket(e)}
+          className="grid grid-cols-1 gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 md:grid-cols-6"
+        >
+          <select
+            value={tkForm.ticket_type}
+            onChange={(e) => setTkForm((p) => ({ ...p, ticket_type: e.target.value }))}
+            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+          >
+            <option value="repair_request">物业故障报修</option>
+            <option value="enterprise_request">综合企服申请</option>
+            <option value="policy_application">政策补贴申请</option>
+          </select>
+          <input
+            value={tkForm.unit_code}
+            onChange={(e) => setTkForm((p) => ({ ...p, unit_code: e.target.value }))}
+            placeholder="单元编号（如 B2-305）"
+            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+            required
+          />
+          <input
+            value={tkForm.title}
+            onChange={(e) => setTkForm((p) => ({ ...p, title: e.target.value }))}
+            placeholder="工单标题"
+            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+            required
+          />
+          <input
+            value={tkForm.description}
+            onChange={(e) => setTkForm((p) => ({ ...p, description: e.target.value }))}
+            placeholder="详细说明"
+            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs md:col-span-2"
+            required
+          />
+          <button
+            type="submit"
+            className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+          >
+            提交工单
+          </button>
+        </form>
+      )}
 
       {isTenant && (
         <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800">
@@ -144,6 +281,7 @@ export function TicketsApprovalsPage({
                 <th className="px-4 py-2.5 font-medium">标题与维保范围校验</th>
                 <th className="px-4 py-2.5 font-medium">状态机流转</th>
                 <th className="px-4 py-2.5 font-medium">处理人 / SLA</th>
+                {canDispatch && <th className="px-4 py-2.5 font-medium">状态机操作</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -194,6 +332,48 @@ export function TicketsApprovalsPage({
                         {tk.assignee_group} · SLA {tk.sla_hours}h
                       </div>
                     </td>
+                    {canDispatch && (
+                      <td className="px-4 py-2.5">
+                        <div className="flex flex-wrap gap-1">
+                          {tk.status === 'open' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleQuickTransition(tk, 'assigned')}
+                              className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
+                            >
+                              派单
+                            </button>
+                          )}
+                          {tk.status === 'assigned' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleQuickTransition(tk, 'in_progress')}
+                              className="rounded border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700"
+                            >
+                              开始处理
+                            </button>
+                          )}
+                          {tk.status === 'in_progress' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleQuickTransition(tk, 'resolved')}
+                              className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700"
+                            >
+                              标记解决
+                            </button>
+                          )}
+                          {tk.status === 'resolved' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleQuickTransition(tk, 'closed')}
+                              className="rounded border border-slate-300 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                            >
+                              关单结案
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 );
               })}
