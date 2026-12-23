@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 import redis
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.agents.checkpointer import create_checkpointer
@@ -19,6 +21,7 @@ from app.api.routes_mcp import router as mcp_router
 from app.api.routes_park import router as park_router
 from app.api.routes_policies import router as policies_router
 from app.core.config import Settings, get_settings
+from app.core.security import get_user_from_token
 from app.db.seed import seed_database
 from app.db.session import create_db_engine, create_session_factory, init_db
 from app.mcp_server.registry import MCPToolRegistry
@@ -35,6 +38,54 @@ from app.services.policy_rag import (
 logger = logging.getLogger(__name__)
 
 
+class _MCPBearerAuthASGI:
+    """为挂载在 /mcp 的 FastMCP 协议端点强制实施 JWT Bearer 鉴权与激活账号校验。"""
+
+    def __init__(self, app: Any, settings: Settings, session_factory: Any) -> None:
+        self.app = app
+        self.settings = settings
+        self.session_factory = session_factory
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = {
+            k.decode("latin-1").lower(): v.decode("latin-1")
+            for k, v in (scope.get("headers") or [])
+        }
+        auth = headers.get("authorization", "")
+        token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        if not token:
+            await self._reject(send, 401, "访问 FastMCP /mcp 端点需要有效的 Bearer JWT 令牌")
+            return
+
+        try:
+            with self.session_factory() as db:
+                get_user_from_token(token, self.settings, db)
+        except HTTPException as exc:
+            await self._reject(send, exc.status_code, str(exc.detail))
+            return
+
+        await self.app(scope, receive, send)
+
+    @staticmethod
+    async def _reject(send: Any, status_code: int, detail: str) -> None:
+        body = json.dumps({"detail": detail}, ensure_ascii=False).encode("utf-8")
+        await send(
+            {
+                "type": "http.response.start",
+                "status": status_code,
+                "headers": [
+                    (b"content-type", b"application/json; charset=utf-8"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -46,6 +97,7 @@ def create_app(
 ) -> FastAPI:
     """构建并配置园区智营罗盘完整 FastAPI 应用（PG + Redis + Milvus 双路 RAG + FastMCP 15 工具 + LangGraph 五步流水线）。"""
     resolved_settings = settings or get_settings()
+    resolved_settings.validate_production_security()
     effective_db_url = database_url or resolved_settings.database_url
     engine = create_db_engine(effective_db_url)
     session_factory = create_session_factory(engine)
@@ -91,7 +143,11 @@ def create_app(
     parkops_graph = build_parkops_graph(checkpointer_bundle.checkpointer, runtime_ctx)
 
     mcp_server = build_mcp_server(tool_context)
-    mcp_http_app = mcp_server.streamable_http_app()
+    mcp_http_app = _MCPBearerAuthASGI(
+        mcp_server.streamable_http_app(),
+        resolved_settings,
+        session_factory,
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -99,7 +155,8 @@ def create_app(
         if init_db_on_startup:
             init_db(engine)
             with session_factory() as session:
-                seed_database(session)
+                if resolved_settings.effective_auto_seed:
+                    seed_database(session)
                 try:
                     rag_service.sync_all_policies(session)
                 except Exception as exc:

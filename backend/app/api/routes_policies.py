@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.api.routes_park import get_effective_runtime_config
 from app.core.config import get_settings
-from app.core.security import get_optional_user, require_roles
+from app.core.security import get_current_user, require_roles
 from app.db.models import PolicyDocument, User
 from app.db.session import get_db
 from app.services.policy_rag import PolicyRAGService, extract_text_from_upload
@@ -54,10 +54,10 @@ def _serialize_policy(p: PolicyDocument) -> dict[str, Any]:
 @router.get("", summary="查询知识库文档台账（租户角色自动过滤内部文档）")
 def list_policies(
     db: Session = Depends(get_db),
-    current_user: User | None = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
     stmt = select(PolicyDocument).order_by(PolicyDocument.id.asc())
-    if current_user is not None and current_user.role == "tenant_user":
+    if current_user.role == "tenant_user":
         stmt = stmt.where(PolicyDocument.visibility == "public")
     return [_serialize_policy(r) for r in db.scalars(stmt).all()]
 
@@ -129,16 +129,15 @@ def search_policies_api(
     payload: PolicySearchRequest,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User | None = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     settings = getattr(request.app.state, "settings", None) or get_settings()
     override = get_effective_runtime_config(settings, db)
     rag: PolicyRAGService = request.app.state.rag_service
-    user_role = current_user.role if current_user is not None else "tenant_user"
     return rag.search_policies(
         db,
         payload.query,
-        user_role=user_role,
+        user_role=current_user.role,
         industry=payload.industry,
         doc_type=payload.doc_type,
         top_k=payload.top_k,

@@ -69,8 +69,8 @@ def test_scenario1_xingyun_modify_recheck_and_create_task() -> None:
         assert r_ok["status"] == "completed"
         assert "LT-2026-" in r_ok["messages"][-1]["content"]
 
-        # 验证 SSE 轨迹流可回放
-        sse = client.get(f"/api/v1/chat/sessions/{tid}/events")
+        # 验证 SSE 轨迹流可带鉴权回放
+        sse = client.get(f"/api/v1/chat/sessions/{tid}/events", headers=h_leasing)
         assert sse.status_code == 200
         assert "security_gate_passed" in sse.text
 

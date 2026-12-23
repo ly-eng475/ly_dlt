@@ -1,5 +1,6 @@
 import type {
   AuditLogItem,
+  AuthConfigResponse,
   Building,
   ChatSession,
   DashboardSummary,
@@ -77,7 +78,8 @@ export const fetchInfraHealth = () => apiRequest<InfraHealthResponse>('/api/v1/h
 export const fetchSystemOverview = () =>
   apiRequest<SystemOverviewResponse>('/api/v1/system/overview');
 
-// ---------- 认证与 4 类 RBAC 角色 ----------
+// ---------- 认证、密码修改与企业账号管理 ----------
+export const fetchAuthConfig = () => apiRequest<AuthConfigResponse>('/api/v1/auth/config');
 export const fetchAccounts = () => apiRequest<UserInfo[]>('/api/v1/auth/accounts');
 export const fetchMe = () => apiRequest<UserInfo>('/api/v1/auth/me');
 export const loginWithPassword = (username: string, password: string) =>
@@ -89,6 +91,43 @@ export const switchRole = (role: string) =>
   apiRequest<TokenResponse>('/api/v1/auth/switch-role', {
     method: 'POST',
     body: JSON.stringify({ role }),
+  });
+export const changePassword = (old_password: string, new_password: string) =>
+  apiRequest<{ ok: boolean; message: string }>('/api/v1/auth/change-password', {
+    method: 'POST',
+    body: JSON.stringify({ old_password, new_password }),
+  });
+export const fetchAllUsers = () => apiRequest<UserInfo[]>('/api/v1/auth/users');
+export const createUserAccount = (payload: {
+  username: string;
+  password: string;
+  display_name: string;
+  role: string;
+  department: string;
+  tenant_id?: number | null;
+}) =>
+  apiRequest<UserInfo>('/api/v1/auth/users', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+export const updateUserAccount = (
+  userId: number,
+  payload: {
+    display_name?: string;
+    role?: string;
+    department?: string;
+    tenant_id?: number | null;
+    is_active?: boolean;
+  },
+) =>
+  apiRequest<UserInfo>(`/api/v1/auth/users/${userId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+export const resetUserPassword = (userId: number, new_password: string) =>
+  apiRequest<{ ok: boolean; username: string }>(`/api/v1/auth/users/${userId}/reset-password`, {
+    method: 'POST',
+    body: JSON.stringify({ new_password }),
   });
 
 // ---------- 经营分析与空间招商台账 ----------

@@ -172,10 +172,10 @@ def _build_settings_out(settings: Settings, db: Session | None = None) -> Runtim
 @router.get("/dashboard/summary", summary="园区经营与协同运营总览指标")
 def get_dashboard_summary(
     db: Session = Depends(get_db),
-    current_user: User | None = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """返回园区整体出租率、空置率、企业分布、待审批 HITL 及工单统计（入驻企业租户硬隔离）。"""
-    if current_user is not None and current_user.role == "tenant_user":
+    if current_user.role == "tenant_user":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="受限租户角色无权查看园区整体经营 KPI 数据",
@@ -269,8 +269,12 @@ def get_dashboard_summary(
 
 
 @router.get("/buildings", summary="查询园区楼宇列表")
-def list_buildings(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+def list_buildings(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
     rows = db.scalars(select(Building).order_by(Building.code.asc())).all()
+    is_tenant = current_user.role == "tenant_user"
     return [
         {
             "id": b.id,
@@ -282,7 +286,7 @@ def list_buildings(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
             "floor_load_kn": b.floor_load_kn,
             "allowed_industries": b.allowed_industries or [],
             "property_fee_per_sqm": b.property_fee_per_sqm,
-            "base_rent_floor": b.base_rent_floor,
+            "base_rent_floor": None if is_tenant else b.base_rent_floor,
             "address": b.address,
             "amenities": b.amenities or [],
         }
@@ -296,7 +300,7 @@ def list_units(
     unit_status: str | None = Query(default=None, alias="status"),
     min_vacant_days: int | None = Query(default=None),
     db: Session = Depends(get_db),
-    current_user: User | None = Depends(get_optional_user),
+    current_user: User = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
     stmt = select(Unit).options(selectinload(Unit.building)).order_by(Unit.unit_code.asc())
     if unit_status:
@@ -306,7 +310,7 @@ def list_units(
         units = [u for u in units if u.building.code == building_code]
     if min_vacant_days is not None:
         units = [u for u in units if u.vacant_days >= min_vacant_days]
-    is_tenant = current_user is not None and current_user.role == "tenant_user"
+    is_tenant = current_user.role == "tenant_user"
     return [
         {
             "id": u.id,

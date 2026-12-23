@@ -29,6 +29,12 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     emergency_hotline: str = "022-88669119（24小时园区消控应急值班）/ 119"
 
+    # 生产安全与限流开关（本地开发默认便捷启动，APP_ENV=production 强制收紧）
+    enable_dev_role_switch: bool = True
+    auto_seed: bool | None = None
+    rate_limit_login_per_min: int = 12
+    rate_limit_chat_per_min: int = 40
+
     # PostgreSQL 配置
     postgres_host: str = "localhost"
     postgres_port: int = 5432
@@ -95,6 +101,37 @@ class Settings(BaseSettings):
         if self.llm_api_key.strip() and self.llm_base_url.strip():
             return "external"
         return "local"
+
+    @property
+    def is_production(self) -> bool:
+        """当前是否运行于生产环境。"""
+        return self.app_env.strip().lower() == "production"
+
+    @property
+    def dev_role_switch_enabled(self) -> bool:
+        """仅非生产环境且显式开启时允许开发态快捷切换角色，生产环境强制关闭。"""
+        return (not self.is_production) and bool(self.enable_dev_role_switch)
+
+    @property
+    def effective_auto_seed(self) -> bool:
+        """开发环境默认自动幂等初始化园区业务数据；生产环境默认关闭。"""
+        if self.auto_seed is not None:
+            return bool(self.auto_seed)
+        return not self.is_production
+
+    def validate_production_security(self) -> None:
+        """生产环境启动前强校验关键安全基线，阻止弱密钥上线。"""
+        if not self.is_production:
+            return
+        secret = self.jwt_secret_key.strip()
+        if (
+            not secret
+            or secret == "change-this-secret-key-before-production"
+            or len(secret) < 24
+        ):
+            raise RuntimeError(
+                "生产环境安全校验失败：APP_ENV=production 时必须在 .env 配置长度不小于 24 位的强随机 JWT_SECRET_KEY"
+            )
 
     @property
     def psycopg_dsn(self) -> str:

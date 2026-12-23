@@ -50,6 +50,33 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(expected, stored_hash)
 
 
+def validate_password_strength(password: str) -> None:
+    """校验企业级密码复杂度：至少 8 位且同时包含字母与数字。"""
+    if len(password) < 8 or not any(ch.isalpha() for ch in password) or not any(ch.isdigit() for ch in password):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="密码至少 8 位，且须同时包含英文字母与数字",
+        )
+
+
+def get_user_from_token(token: str, settings: Settings, db: Session) -> User:
+    """直接从 JWT 字符串解析并验证激活用户（供 SSE、FastMCP 中间件与常规接口复用）。"""
+    payload = decode_access_token(token, settings)
+    username = payload.get("sub")
+    if not username:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="令牌中缺少用户标识",
+        )
+    user = db.scalar(select(User).where(User.username == username, User.is_active.is_(True)))
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="账号不存在或已停用",
+        )
+    return user
+
+
 def _resolve_settings(request: Request) -> Settings:
     return getattr(request.app.state, "settings", None) or get_settings()
 
@@ -97,20 +124,7 @@ def get_current_user(
             detail="缺少身份认证令牌",
         )
     settings = _resolve_settings(request)
-    payload = decode_access_token(credentials.credentials, settings)
-    username = payload.get("sub")
-    if not username:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="令牌中缺少用户标识",
-        )
-    user = db.scalar(select(User).where(User.username == username, User.is_active.is_(True)))
-    if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="账号不存在或已停用",
-        )
-    return user
+    return get_user_from_token(credentials.credentials, settings, db)
 
 
 def get_optional_user(

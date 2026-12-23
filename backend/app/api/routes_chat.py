@@ -13,7 +13,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.security import ROLE_LABELS, get_current_user
+from app.core.config import get_settings
+from app.core.rate_limit import enforce_rate_limit
+from app.core.security import ROLE_LABELS, get_current_user, get_user_from_token
 from app.db.models import ChatSession, User
 from app.db.session import get_db
 from app.services.event_bus import WorkflowEventBus
@@ -138,6 +140,15 @@ def send_chat_message(
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """接收用户自然语言需求，驱动五步 LangGraph 流水线（支持紧急红线、多轮 Redis 上下文与 L1/L2 存盘）。"""
+    settings = getattr(request.app.state, "settings", None) or get_settings()
+    redis_client = getattr(getattr(request.app.state, "tool_context", None), "redis_client", None)
+    enforce_rate_limit(
+        redis_client,
+        bucket_key=f"chat:{current_user.username}",
+        limit=settings.rate_limit_chat_per_min,
+        window_seconds=60,
+        error_detail="对话请求过于频繁，请稍后再试",
+    )
     thread_id = (payload.thread_id or "").strip() or f"ops-{uuid.uuid4().hex[:8]}"
     chat = db.scalar(select(ChatSession).where(ChatSession.thread_id == thread_id))
 
@@ -227,16 +238,30 @@ def get_chat_session(
     return _serialize_session(chat)
 
 
-@router.get("/chat/sessions/{thread_id}/events", summary="SSE 实时订阅多 Agent 轨迹与工具调用事件流")
+@router.get("/chat/sessions/{thread_id}/events", summary="SSE 实时订阅多 Agent 轨迹与工具调用事件流（强制 JWT 鉴权）")
 async def stream_session_events(
     thread_id: str,
     request: Request,
     follow_seconds: float = Query(default=0.0, ge=0.0, le=30.0),
+    token: str | None = Query(default=None),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
+    auth_header = request.headers.get("authorization", "")
+    raw_token = (
+        auth_header[7:].strip()
+        if auth_header.lower().startswith("bearer ")
+        else (token or "").strip()
+    )
+    if not raw_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="订阅事件流需要提供身份认证令牌")
+    settings = getattr(request.app.state, "settings", None) or get_settings()
+    current_user = get_user_from_token(raw_token, settings, db)
+
     chat = db.scalar(select(ChatSession).where(ChatSession.thread_id == thread_id))
     if chat is None:
         raise HTTPException(status_code=404, detail="会话不存在")
+    if current_user.role == "tenant_user" and chat.username != current_user.username:
+        raise HTTPException(status_code=403, detail="无权订阅其他用户的协同会话事件流")
     event_bus: WorkflowEventBus = request.app.state.event_bus
     return StreamingResponse(
         event_bus.stream_sse(thread_id, follow_seconds=follow_seconds),

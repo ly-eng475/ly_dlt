@@ -72,23 +72,27 @@ def test_policy_rag_expired_filter_permission_isolation_and_insufficient_evidenc
 def test_15_fastmcp_tools_three_security_gates_state_machine_and_tool_logs() -> None:
     """验证 15 个 FastMCP 工具注册、/mcp/ 协议、三道安检门（入参/权限/分级）、状态机与 PG tool_call_logs。"""
     with _build_client() as client:
-        catalog = client.get("/api/v1/mcp/tools").json()
-        assert catalog["total_tools"] == 15
-        assert len(catalog["tools"]) == 15
-
-        # 标准 FastMCP /mcp/ JSON-RPC tools/list
-        mcp_resp = client.post(
-            "/mcp/",
-            headers={"Accept": "application/json, text/event-stream", "Content-Type": "application/json"},
-            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
-        )
-        assert mcp_resp.status_code == 200
-        assert len(mcp_resp.json()["result"]["tools"]) == 15
-
         admin_h = _auth_header(client, "park_admin")
         leasing_h = _auth_header(client, "leasing_manager")
         dispatch_h = _auth_header(client, "ops_dispatcher")
         tenant_h = _auth_header(client, "tenant_user")
+
+        catalog = client.get("/api/v1/mcp/tools", headers=admin_h).json()
+        assert catalog["total_tools"] == 15
+        assert len(catalog["tools"]) == 15
+
+        # 标准 FastMCP /mcp/ JSON-RPC tools/list（必须携带 Bearer JWT 令牌）
+        mcp_resp = client.post(
+            "/mcp/",
+            headers={
+                **admin_h,
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            },
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        )
+        assert mcp_resp.status_code == 200
+        assert len(mcp_resp.json()["result"]["tools"]) == 15
 
         # 安检第 1 关：Pydantic 校验拦截非法参数（负租金）
         bad_args = client.post(

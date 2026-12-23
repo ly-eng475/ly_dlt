@@ -83,6 +83,40 @@ describe('园区智营罗盘（ParkOps Agent）前端工作台', () => {
         const url = typeof input === 'string' ? input : input.toString();
         const method = (init?.method ?? 'GET').toUpperCase();
 
+        if (url.endsWith('/api/v1/auth/config')) {
+          return jsonResponse({
+            app_name: '园区智营罗盘（ParkOps Agent）',
+            park_name: '星河智谷产业园',
+            app_env: 'development',
+            dev_role_switch_enabled: true,
+          });
+        }
+        if (url.endsWith('/api/v1/auth/me')) {
+          return jsonResponse({
+            id: 1,
+            username: 'wang_director',
+            display_name: '王志远',
+            role: 'park_admin',
+            role_label: '园区总经理',
+            department: '园区管委会',
+            tenant_id: null,
+            is_active: true,
+          });
+        }
+        if (url.endsWith('/api/v1/auth/users')) {
+          return jsonResponse([
+            {
+              id: 1,
+              username: 'wang_director',
+              display_name: '王志远',
+              role: 'park_admin',
+              role_label: '园区总经理',
+              department: '园区管委会',
+              tenant_id: null,
+              is_active: true,
+            },
+          ]);
+        }
         if (url.endsWith('/api/v1/system/overview')) {
           return jsonResponse({
             app_name: '园区智营罗盘（ParkOps Agent）',
@@ -345,8 +379,11 @@ describe('园区智营罗盘（ParkOps Agent）前端工作台', () => {
     vi.unstubAllGlobals();
   });
 
-  it('渲染园区智营罗盘五步流水线并支持 L1 HITL 决策确认', async () => {
+  it('未登录时展示正式登录页，快捷或密码登录后进入五步流水线并支持 L1 HITL 决策确认', async () => {
     render(<App />);
+
+    expect(await screen.findByText('账号密码登录')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /园区总经理/ }));
 
     expect(await screen.findByText('园区智营罗盘')).toBeInTheDocument();
     expect(await screen.findByText(/ParkOps Agent 五步全景协同流水线/)).toBeInTheDocument();
@@ -360,7 +397,8 @@ describe('园区智营罗盘（ParkOps Agent）前端工作台', () => {
     });
   });
 
-  it('可切换经营分析看板、Policy RAG 证据质检拒答与 MCP 15 工具中心', async () => {
+  it('可切换经营分析看板、Policy RAG 证据质检拒答、MCP 15 工具中心与账号管理', async () => {
+    window.localStorage.setItem('parkops_access_token', 'tok-admin');
     render(<App />);
     await screen.findByText('园区智营罗盘');
 

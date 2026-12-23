@@ -6,6 +6,14 @@ export interface UserInfo {
   role_label: string;
   department: string;
   tenant_id: number | null;
+  is_active?: boolean;
+}
+
+export interface AuthConfigResponse {
+  app_name: string;
+  park_name: string;
+  app_env: string;
+  dev_role_switch_enabled: boolean;
 }
 
 export interface TokenResponse {

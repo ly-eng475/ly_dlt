@@ -8,6 +8,7 @@ import {
   PlugZap,
   Settings2,
   Terminal,
+  UserCog,
 } from 'lucide-react';
 import {
   fetchAuditLogs,
@@ -22,6 +23,7 @@ import type {
   ToolCallLogItem,
   UserInfo,
 } from '../types/domain';
+import { UserManagementPanel } from './UserManagementPanel';
 
 interface LogsSettingsPageProps {
   currentUser: UserInfo | null;
@@ -29,7 +31,7 @@ interface LogsSettingsPageProps {
 }
 
 export function LogsSettingsPage({ currentUser, onSettingsUpdated }: LogsSettingsPageProps) {
-  const [subTab, setSubTab] = useState<'tools' | 'audits' | 'settings'>('tools');
+  const [subTab, setSubTab] = useState<'tools' | 'audits' | 'settings' | 'users'>('tools');
   const [toolLogs, setToolLogs] = useState<ToolCallLogItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [settings, setSettings] = useState<RuntimeSettings | null>(null);
@@ -93,6 +95,7 @@ export function LogsSettingsPage({ currentUser, onSettingsUpdated }: LogsSetting
           { id: 'tools', label: `工具调用日志 (${toolLogs.length})`, icon: Terminal },
           { id: 'audits', label: `审批与应急审计账本 (${auditLogs.length})`, icon: FileClock },
           { id: 'settings', label: '模型与 RAG 引擎配置（.env 只读）', icon: Settings2 },
+          { id: 'users', label: '账号与权限管理', icon: UserCog },
         ].map((item) => {
           const Icon = item.icon;
           const active = subTab === item.id;
@@ -100,7 +103,7 @@ export function LogsSettingsPage({ currentUser, onSettingsUpdated }: LogsSetting
             <button
               key={item.id}
               type="button"
-              onClick={() => setSubTab(item.id as 'tools' | 'audits' | 'settings')}
+              onClick={() => setSubTab(item.id as 'tools' | 'audits' | 'settings' | 'users')}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                 active
                   ? 'bg-indigo-600 text-white'
@@ -389,6 +392,8 @@ export function LogsSettingsPage({ currentUser, onSettingsUpdated }: LogsSetting
           )}
         </div>
       )}
+
+      {subTab === 'users' && <UserManagementPanel currentUser={currentUser} />}
     </div>
   );
 }

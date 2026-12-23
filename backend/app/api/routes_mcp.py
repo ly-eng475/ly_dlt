@@ -19,7 +19,10 @@ class McpInvokeRequest(BaseModel):
 
 
 @router.get("/tools", summary="获取全部 15 个已注册标准 FastMCP 工具与调用统计")
-def list_mcp_tools(request: Request) -> dict[str, Any]:
+def list_mcp_tools(
+    request: Request,
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
     ctx: ParkToolContext = request.app.state.tool_context
     tools = ctx.registry.list_tools()
     return {
