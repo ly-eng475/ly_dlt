@@ -11,14 +11,13 @@ export interface InfraServiceStatus {
   name: string;
   status: 'healthy' | 'unhealthy';
   latency_ms: number | null;
-  endpoint: string;
   detail: string;
 }
 
 export interface InfraHealthResponse {
-  overall_status: 'healthy' | 'degraded';
+  status: 'healthy' | 'degraded';
   checked_at: string;
-  services: InfraServiceStatus[];
+  services: Record<string, InfraServiceStatus>;
 }
 
 export interface AgentOverview {

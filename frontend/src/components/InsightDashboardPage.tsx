@@ -334,7 +334,7 @@ export function InsightDashboardPage({
           </span>
         </div>
         <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
-          {(infra?.services ?? []).map((svc) => (
+          {Object.values(infra?.services ?? {}).map((svc) => (
             <div
               key={svc.name}
               className="flex items-center justify-between rounded-lg border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs"

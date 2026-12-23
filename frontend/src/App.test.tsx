@@ -130,13 +130,13 @@ describe('园区智营罗盘（ParkOps Agent）前端工作台', () => {
         }
         if (url.endsWith('/api/v1/health/infra')) {
           return jsonResponse({
-            overall_status: 'healthy',
+            status: 'healthy',
             checked_at: '2026-12-23T09:00:00Z',
-            services: [
-              { name: 'PostgreSQL', status: 'healthy', latency_ms: 6, endpoint: '127.0.0.1:5432', detail: '已连通' },
-              { name: 'Redis', status: 'healthy', latency_ms: 2, endpoint: '127.0.0.1:6379', detail: '已连通' },
-              { name: 'Milvus', status: 'healthy', latency_ms: 11, endpoint: '127.0.0.1:19530', detail: '已连通' },
-            ],
+            services: {
+              postgres: { name: 'PostgreSQL', status: 'healthy', latency_ms: 6, detail: '已连通' },
+              redis: { name: 'Redis', status: 'healthy', latency_ms: 2, detail: '已连通' },
+              milvus: { name: 'Milvus', status: 'healthy', latency_ms: 11, detail: '已连通' },
+            },
           });
         }
         if (url.endsWith('/api/v1/auth/accounts')) {

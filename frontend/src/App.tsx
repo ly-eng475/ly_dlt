@@ -113,9 +113,9 @@ export function App() {
     setActiveTab('chat');
   }
 
-  const healthyCount =
-    infra?.services.filter((s) => s.status === 'healthy').length ?? 0;
-  const totalSvc = infra?.services.length ?? 3;
+  const serviceList = Object.values(infra?.services ?? {});
+  const healthyCount = serviceList.filter((s) => s.status === 'healthy').length;
+  const totalSvc = serviceList.length || 3;
 
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
@@ -187,7 +187,7 @@ export function App() {
           <div className="flex flex-wrap items-center gap-2.5">
             <span
               className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${
-                infra?.overall_status === 'healthy'
+                infra?.status === 'healthy'
                   ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
                   : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
               }`}
