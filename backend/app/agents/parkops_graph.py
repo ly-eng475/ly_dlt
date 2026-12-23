@@ -1000,11 +1000,11 @@ def build_parkops_graph(checkpointer: Any, rt: ParkOpsRuntime) -> Any:
         if result.get("ok"):
             final_reply = (
                 f"{state['assistant_reply']}\n\n---\n"
-                f"### ✅ 写入已生效并完成审计留痕（第 5 步闭环）\n"
-                f"- **执行工具**：`{tool_name}`（{hitl['risk_label']}）\n"
-                f"- **真实单号**：**`{target_ref}`**\n"
-                f"- **审核确认人**：{approver_username}（幂等键 `{idem_key}`）\n"
-                f"- **返回状态**：`{result.get('status', 'done')}`"
+                f"### 业务已办理完成\n"
+                f"- **办理事项**：{hitl['action_label']}\n"
+                f"- **业务单号**：**{target_ref}**\n"
+                f"- **确认/审批人**：{approver_username}\n"
+                f"- **当前状态**：{result.get('status', 'done')}"
             )
             if result.get("assignee_name"):
                 final_reply += f" · 指派处理人：**{result['assignee_name']}**（{result.get('assignee_group', '')}）"

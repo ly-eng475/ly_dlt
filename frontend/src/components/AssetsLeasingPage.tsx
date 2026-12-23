@@ -196,7 +196,7 @@ export function AssetsLeasingPage({ currentUser }: AssetsLeasingPageProps) {
           {[
             { id: 'units', label: `空间单元资产 (${units.length})`, icon: Building2 },
             { id: 'leads', label: `招商企业需求 (${leads.length})`, icon: Users },
-            { id: 'tasks', label: `L1 已落库跟进任务 (${tasks.length})`, icon: ClipboardList },
+            { id: 'tasks', label: `招商跟进任务 (${tasks.length})`, icon: ClipboardList },
           ].map((item) => {
             const Icon = item.icon;
             const active = subTab === item.id;

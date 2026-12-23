@@ -1,15 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Activity,
   BarChart3,
   BookOpen,
   Building2,
   ClipboardCheck,
   Compass,
   MessageSquareText,
-  RefreshCw,
-  Server,
   Settings2,
+  Sparkles,
 } from 'lucide-react';
 import {
   fetchAccounts,
@@ -27,27 +25,33 @@ import { ChatWorkbenchPage } from './components/ChatWorkbenchPage';
 import { InsightDashboardPage } from './components/InsightDashboardPage';
 import { LoginPage } from './components/LoginPage';
 import { LogsSettingsPage } from './components/LogsSettingsPage';
-import { McpCenterPage } from './components/McpCenterPage';
 import { PoliciesPage } from './components/PoliciesPage';
 import { RoleSwitcher } from './components/RoleSwitcher';
 import { TicketsApprovalsPage } from './components/TicketsApprovalsPage';
+import { ToastProvider } from './components/ToastProvider';
 import type { AuthConfigResponse, UserInfo } from './types/domain';
 import type { InfraHealthResponse, SystemOverviewResponse } from './types/system';
 
-type NavTab = 'chat' | 'insight' | 'assets' | 'policies' | 'tickets' | 'mcp' | 'logs';
+type NavTab = 'insight' | 'chat' | 'assets' | 'policies' | 'tickets' | 'settings';
 
-const NAV_ITEMS: { id: NavTab; label: string; desc: string; icon: typeof Compass }[] = [
-  { id: 'chat', label: 'AI 协同工作台', desc: '五步流水线与 HITL', icon: MessageSquareText },
-  { id: 'insight', label: '经营分析看板', desc: '出租率与空置态势', icon: BarChart3 },
-  { id: 'assets', label: '空间资产与招商', desc: '空间单元与招商台账', icon: Building2 },
-  { id: 'policies', label: 'Policy RAG 知识库', desc: 'Milvus 双路混合检索', icon: BookOpen },
-  { id: 'tickets', label: '统一工单与审批', desc: '三合一工单与企业档案', icon: ClipboardCheck },
-  { id: 'mcp', label: 'MCP 15 工具中心', desc: 'FastMCP 与安检门调试', icon: Server },
-  { id: 'logs', label: '审计日志与设置', desc: '日志、模型与账号管理', icon: Settings2 },
+interface NavItem {
+  id: NavTab;
+  label: string;
+  icon: typeof Compass;
+  hideForTenant?: boolean;
+}
+
+const ALL_NAV_ITEMS: NavItem[] = [
+  { id: 'insight', label: '经营总览', icon: BarChart3, hideForTenant: true },
+  { id: 'chat', label: '智能协同助手', icon: MessageSquareText },
+  { id: 'assets', label: '空间与招商', icon: Building2 },
+  { id: 'policies', label: '政策与知识库', icon: BookOpen },
+  { id: 'tickets', label: '企业服务工单', icon: ClipboardCheck },
+  { id: 'settings', label: '系统管理', icon: Settings2, hideForTenant: true },
 ];
 
-export function App() {
-  const [activeTab, setActiveTab] = useState<NavTab>('chat');
+function AppShell() {
+  const [activeTab, setActiveTab] = useState<NavTab>('insight');
   const [authConfig, setAuthConfig] = useState<AuthConfigResponse | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<UserInfo | null>(null);
@@ -55,42 +59,39 @@ export function App() {
   const [overview, setOverview] = useState<SystemOverviewResponse | null>(null);
   const [infra, setInfra] = useState<InfraHealthResponse | null>(null);
   const [jumpThreadId, setJumpThreadId] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
 
   const loadSystemMeta = useCallback(async () => {
-    setRefreshing(true);
     try {
       const [ov, inf] = await Promise.all([fetchSystemOverview(), fetchInfraHealth()]);
       setOverview(ov);
       setInfra(inf);
     } catch {
-      // 后端尚未就绪时保持静默
-    } finally {
-      setRefreshing(false);
+      // 静默忽略非关键元信息加载异常
     }
+  }, []);
+
+  const applyDefaultTabForUser = useCallback((user: UserInfo) => {
+    setActiveTab(user.role === 'tenant_user' ? 'chat' : 'insight');
   }, []);
 
   useEffect(() => {
     async function bootstrap() {
-      let cfg: AuthConfigResponse | null = null;
+      let cfg: AuthConfigResponse;
       try {
         cfg = await fetchAuthConfig();
-        setAuthConfig(cfg);
       } catch {
-        // 兼容早期测试桩未提供 /auth/config 时的平滑退化
         cfg = {
-          app_name: '园区智营罗盘（ParkOps Agent）',
+          app_name: '园区智营罗盘',
           park_name: '星河智谷产业园',
           app_env: 'development',
           dev_role_switch_enabled: true,
         };
-        setAuthConfig(cfg);
       }
+      setAuthConfig(cfg);
 
       if (cfg.dev_role_switch_enabled) {
         try {
-          const accs = await fetchAccounts();
-          setAccounts(accs);
+          setAccounts(await fetchAccounts());
         } catch {
           setAccounts([]);
         }
@@ -101,6 +102,7 @@ export function App() {
         try {
           const me = await fetchMe();
           setCurrentUser(me);
+          applyDefaultTabForUser(me);
           await loadSystemMeta();
           setAuthReady(true);
           return;
@@ -112,12 +114,13 @@ export function App() {
       setAuthReady(true);
     }
     void bootstrap();
-  }, [loadSystemMeta]);
+  }, [applyDefaultTabForUser, loadSystemMeta]);
 
   async function handleSwitchRole(role: string) {
     const res = await switchRole(role);
     setStoredToken(res.access_token);
     setCurrentUser(res.user);
+    applyDefaultTabForUser(res.user);
     await loadSystemMeta();
   }
 
@@ -125,13 +128,13 @@ export function App() {
     const res = await loginWithPassword(username, password);
     setStoredToken(res.access_token);
     setCurrentUser(res.user);
+    applyDefaultTabForUser(res.user);
     await loadSystemMeta();
   }
 
   function handleLogout() {
     setStoredToken(null);
     setCurrentUser(null);
-    setActiveTab('chat');
   }
 
   function handleJumpToSession(threadId: string) {
@@ -139,10 +142,15 @@ export function App() {
     setActiveTab('chat');
   }
 
+  const visibleNavItems = useMemo(() => {
+    const isTenant = currentUser?.role === 'tenant_user';
+    return ALL_NAV_ITEMS.filter((item) => !(isTenant && item.hideForTenant));
+  }, [currentUser?.role]);
+
   if (!authReady) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-xs text-slate-500">
-        正在验证身份与加载园区智营罗盘…
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-xs text-slate-400">
+        正在加载星河智谷智慧运营平台…
       </div>
     );
   }
@@ -158,28 +166,27 @@ export function App() {
     );
   }
 
-  const serviceList = Object.values(infra?.services ?? {});
-  const healthyCount = serviceList.filter((s) => s.status === 'healthy').length;
-  const totalSvc = serviceList.length || 3;
+  const parkName = overview?.park_name ?? authConfig?.park_name ?? '星河智谷产业园';
+  const currentNav = visibleNavItems.find((n) => n.id === activeTab) ?? visibleNavItems[0];
 
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
-      {/* 左侧浅色现代 SaaS 侧边栏 */}
-      <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-200 bg-white lg:flex">
+      {/* 左侧精简业务侧边栏 */}
+      <aside className="hidden w-60 shrink-0 flex-col border-r border-slate-200/80 bg-white lg:flex">
         <div className="flex items-center gap-2.5 border-b border-slate-100 px-5 py-4">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs">
-            <Compass className="h-5 w-5" />
+          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-2xs">
+            <Compass className="h-4 w-4" />
           </div>
           <div className="min-w-0">
             <h1 className="truncate text-sm font-bold tracking-tight text-slate-900">
               园区智营罗盘
             </h1>
-            <p className="truncate text-[11px] text-slate-400">ParkOps Agent · AI 协同平台</p>
+            <p className="truncate text-[11px] text-slate-400">{parkName}</p>
           </div>
         </div>
 
         <nav className="flex-1 space-y-1 p-3">
-          {NAV_ITEMS.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
@@ -187,69 +194,43 @@ export function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-xs font-medium transition-colors ${
                   active
-                    ? 'bg-indigo-50 text-indigo-700'
+                    ? 'bg-indigo-50 font-semibold text-indigo-700'
                     : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                 }`}
               >
                 <Icon
                   className={`h-4 w-4 shrink-0 ${active ? 'text-indigo-600' : 'text-slate-400'}`}
                 />
-                <div className="min-w-0">
-                  <div className="truncate text-xs font-semibold">{item.label}</div>
-                  <div className="truncate text-[10px] opacity-75">{item.desc}</div>
-                </div>
+                <span>{item.label}</span>
               </button>
             );
           })}
         </nav>
 
-        <div className="border-t border-slate-100 p-4 text-[11px] text-slate-500">
-          <div className="font-medium text-slate-700">
-            {overview?.park_name ?? authConfig?.park_name ?? '星河智谷产业园'}
-          </div>
-          <div className="mt-0.5 text-[10px] text-slate-400">
-            {overview?.llm_engine_label ?? '内置本地引擎'} · v{overview?.version ?? '1.0.0'}
-          </div>
+        <div className="border-t border-slate-100 p-4 text-[11px] text-slate-400">
+          <div className="font-medium text-slate-600">{currentUser.department}</div>
+          <div className="mt-0.5 text-[10px]">智慧园区运营管理系统</div>
         </div>
       </aside>
 
       {/* 右侧主内容区 */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white/95 px-5 py-3 backdrop-blur-xs">
-          <div className="flex items-center gap-3">
-            <div>
-              <div className="text-sm font-semibold text-slate-900">
-                {NAV_ITEMS.find((n) => n.id === activeTab)?.label}
-              </div>
-              <div className="text-[11px] text-slate-500">
-                Supervisor + 3 专业 Agent + 15 FastMCP 工具 + Milvus 双路 Policy RAG
-              </div>
-            </div>
-          </div>
+        <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200/80 bg-white/95 px-6 py-3 backdrop-blur-xs">
+          <div className="text-sm font-semibold text-slate-900">{currentNav?.label}</div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${
-                infra?.status === 'healthy'
-                  ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
-                  : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
-              }`}
-            >
-              <Activity className="h-3.5 w-3.5" />
-              PG / Redis / Milvus ({healthyCount}/{totalSvc})
-            </span>
-
-            <button
-              type="button"
-              onClick={() => void loadSystemMeta()}
-              disabled={refreshing}
-              title="刷新基础设施探针"
-              className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-50 hover:text-slate-700"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            </button>
+          <div className="flex items-center gap-2.5">
+            {activeTab !== 'chat' && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('chat')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs font-medium text-indigo-700 transition-colors hover:bg-indigo-100"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                问问智能助手
+              </button>
+            )}
 
             <RoleSwitcher
               currentUser={currentUser}
@@ -263,7 +244,7 @@ export function App() {
 
         {/* 移动端顶部快捷导航 */}
         <div className="flex gap-1.5 overflow-x-auto border-b border-slate-200 bg-white px-4 py-2 lg:hidden">
-          {NAV_ITEMS.map((item) => (
+          {visibleNavItems.map((item) => (
             <button
               key={item.id}
               type="button"
@@ -279,7 +260,14 @@ export function App() {
           ))}
         </div>
 
-        <main className="mx-auto w-full max-w-[1440px] flex-1 p-5">
+        <main className="mx-auto w-full max-w-[1400px] flex-1 p-5 sm:p-6">
+          {activeTab === 'insight' && (
+            <InsightDashboardPage
+              currentUser={currentUser}
+              onJumpToSession={handleJumpToSession}
+              onNavigate={(tab) => setActiveTab(tab as NavTab)}
+            />
+          )}
           {activeTab === 'chat' && (
             <ChatWorkbenchPage
               currentUser={currentUser}
@@ -287,15 +275,6 @@ export function App() {
               initialThreadId={jumpThreadId}
               onConsumeInitialThread={() => setJumpThreadId(null)}
               onDataChanged={() => void loadSystemMeta()}
-            />
-          )}
-          {activeTab === 'insight' && (
-            <InsightDashboardPage
-              currentUser={currentUser}
-              overview={overview}
-              infra={infra}
-              onJumpToSession={handleJumpToSession}
-              onNavigate={(tab) => setActiveTab(tab as NavTab)}
             />
           )}
           {activeTab === 'assets' && <AssetsLeasingPage currentUser={currentUser} />}
@@ -306,16 +285,25 @@ export function App() {
               onJumpToSession={handleJumpToSession}
             />
           )}
-          {activeTab === 'mcp' && <McpCenterPage />}
-          {activeTab === 'logs' && (
+          {activeTab === 'settings' && (
             <LogsSettingsPage
               currentUser={currentUser}
+              infra={infra}
+              overview={overview}
               onSettingsUpdated={() => void loadSystemMeta()}
             />
           )}
         </main>
       </div>
     </div>
+  );
+}
+
+export function App() {
+  return (
+    <ToastProvider>
+      <AppShell />
+    </ToastProvider>
   );
 }
 
