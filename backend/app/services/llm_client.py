@@ -140,7 +140,7 @@ class ParkLLMClient:
             f"历史会话上下文：{json.dumps(session_ctx, ensure_ascii=False)}\n"
             f"用户本轮指令：{user_message}"
         )
-        raw, err = self._call_external(system_prompt, user_prompt, max_tokens=450, temperature=0.0)
+        raw, err = self._call_external(system_prompt, user_prompt, max_tokens=2048, temperature=0.0)
         if not raw:
             self.last_route_engine = f"内置本地引擎（外部路由降级：{err}）"
             return None
@@ -358,26 +358,22 @@ class ParkLLMClient:
             self.last_reply_engine = "内置本地引擎"
             return deterministic
 
-        # 若触发权限拦截或证据质检拒答，为保障合规措辞严格准确，直接附带大模型极简辅助或保持精确拦截文案
         system_prompt = (
-            "你是「园区智营罗盘（ParkOps Agent）」的 Supervisor 首席运营顾问。"
-            "请严格基于下方已核验的真实工具数据与政策检索原文，为用户撰写清晰、专业、结构化的简体中文答复。\n"
-            "必须严格遵守以下红线：\n"
-            "1. 严禁修改、杜撰任何数字、单元编号、工单号、任务号、政策编号（如 POL-2026-01）；所有数据必须 100% 与参考事实一致；\n"
-            "2. 涉及政策问答时必须原样保留政策编号与出处引用；若参考事实显示「证据质检拦截」或「无权调用」，必须如实告知并严禁擅自编造答案；\n"
-            "3. 若存在待确认的 L1/L2 写操作，提醒用户在下方 HITL 审批卡片进行确认、修改重检或取消；\n"
-            "4. 给出 1~2 条贴合园区业务场景的简洁下一步行动建议。"
+            "你是「园区智营罗盘（ParkOps Agent）」的首席运营顾问。"
+            "下方已为业务人员整理好了各专业 Agent 的真实工具明细数据，请勿重复罗列全部原始明细，"
+            "只需基于这些已核验事实，直接给出 **2~3 条精炼、可落地的核心洞察与下一步行动建议**（总计控制在 180 字以内，简短思考、直接输出）。\n"
+            "红线约束：严禁编造或修改任何数字、单元号、工单号或政策编号；如提示无权调用或证据不足，仅说明合规处理建议。"
         )
         user_prompt = (
             f"用户问题：{user_message}\n"
             f"已唤醒 Agent：{', '.join(active_agents)}\n"
-            f"已核验的真实工具结果与事实基线：\n{deterministic}"
+            f"已核验事实摘要：\n{deterministic[:1800]}"
         )
-        ext, err = self._call_external(system_prompt, user_prompt, max_tokens=1100)
+        ext, err = self._call_external(system_prompt, user_prompt, max_tokens=2048)
         if ext:
             model_name = self.settings.llm_model.strip() or "deepseek-chat"
             self.last_reply_engine = f"外部大模型 ({model_name})"
-            return ext
+            return f"{deterministic}\n\n---\n### 💡 智能协同洞察与行动建议（{model_name}）\n{ext}"
 
         self.last_reply_engine = f"内置本地引擎（外部汇总降级：{err}）"
         return deterministic
@@ -404,7 +400,7 @@ class ParkLLMClient:
             resp = client.chat.completions.create(
                 model=model,
                 messages=[{"role": "user", "content": "请回复 OK"}],
-                max_tokens=8,
+                max_tokens=128,
                 temperature=0.0,
             )
             elapsed = round((time.perf_counter() - started) * 1000.0, 2)

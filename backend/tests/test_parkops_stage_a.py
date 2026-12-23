@@ -10,8 +10,22 @@ from app.main import create_app
 
 
 def _build_client() -> TestClient:
-    settings = Settings(_env_file=None)
-    app = create_app(settings, database_url="sqlite+pysqlite:///:memory:")
+    settings = Settings(
+        _env_file=None,
+        llm_base_url="",
+        llm_api_key="",
+        embedding_base_url="",
+        embedding_api_key="",
+        reranker_base_url="",
+        reranker_api_key="",
+    )
+    app = create_app(
+        settings,
+        database_url="sqlite+pysqlite:///:memory:",
+        use_in_memory_vector_store=True,
+        enable_redis=False,
+        use_memory_checkpointer=True,
+    )
     return TestClient(app)
 
 

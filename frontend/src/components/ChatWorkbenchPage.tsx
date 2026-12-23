@@ -718,7 +718,9 @@ export function ChatWorkbenchPage({
                       {ev.timestamp ? ev.timestamp.slice(11, 19) : ''}
                     </span>
                   </div>
-                  <div className="mt-1 leading-snug text-slate-700">{ev.message}</div>
+                  <div className="mt-1 leading-snug text-slate-700">
+                    {ev.summary || ev.message}
+                  </div>
                 </div>
               ))
             )}

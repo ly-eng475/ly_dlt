@@ -26,7 +26,15 @@ def _auth(client: TestClient, role: str) -> dict[str, str]:
 
 def run_evaluation() -> dict[str, Any]:
     """执行全场景端到端自动化评测并返回量化指标报告。"""
-    settings = Settings(_env_file=None)
+    settings = Settings(
+        _env_file=None,
+        llm_base_url="",
+        llm_api_key="",
+        embedding_base_url="",
+        embedding_api_key="",
+        reranker_base_url="",
+        reranker_api_key="",
+    )
     app = create_app(
         settings,
         database_url="sqlite+pysqlite:///:memory:",

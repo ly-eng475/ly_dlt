@@ -240,9 +240,12 @@ export interface ChatMessageItem {
 }
 
 export interface TraceEvent {
-  type: string;
+  id?: string;
+  event_type?: string;
+  type?: string;
   agent: string;
-  message: string;
+  summary?: string;
+  message?: string;
   payload: Record<string, unknown>;
   timestamp: string;
 }
