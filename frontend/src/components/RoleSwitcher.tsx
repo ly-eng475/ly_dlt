@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronDown, KeyRound, Shield, UserCheck, X } from 'lucide-react';
+import { ChevronDown, KeyRound, Lock, Shield, UserCheck, X } from 'lucide-react';
 import type { UserInfo } from '../types/domain';
 
 interface RoleSwitcherProps {
@@ -9,6 +9,13 @@ interface RoleSwitcherProps {
   onLogin: (username: string, password: string) => Promise<void>;
 }
 
+const ROLE_BADGE_MAP: Record<string, string> = {
+  park_admin: 'bg-indigo-50 text-indigo-700',
+  leasing_manager: 'bg-sky-50 text-sky-700',
+  ops_dispatcher: 'bg-emerald-50 text-emerald-700',
+  tenant_user: 'bg-amber-50 text-amber-700',
+};
+
 export function RoleSwitcher({
   currentUser,
   accounts,
@@ -17,7 +24,7 @@ export function RoleSwitcher({
 }: RoleSwitcherProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [loginModalOpen, setLoginModalOpen] = useState(false);
-  const [username, setUsername] = useState('chen_leasing');
+  const [username, setUsername] = useState('wang_director');
   const [password, setPassword] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -47,15 +54,25 @@ export function RoleSwitcher({
     }
   }
 
+  const isTenant = currentUser?.role === 'tenant_user';
+
   return (
     <div className="relative">
       <button
         type="button"
         onClick={() => setMenuOpen((prev) => !prev)}
         disabled={busy}
-        className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50"
+        className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium shadow-sm transition-colors ${
+          isTenant
+            ? 'border-amber-200 bg-amber-50/70 text-amber-800 hover:bg-amber-50'
+            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+        }`}
       >
-        <UserCheck className="h-3.5 w-3.5 text-indigo-600" />
+        {isTenant ? (
+          <Lock className="h-3.5 w-3.5 text-amber-600" />
+        ) : (
+          <UserCheck className="h-3.5 w-3.5 text-indigo-600" />
+        )}
         <span>
           {currentUser
             ? `${currentUser.role_label} · ${currentUser.display_name}`
@@ -65,9 +82,9 @@ export function RoleSwitcher({
       </button>
 
       {menuOpen && (
-        <div className="absolute right-0 z-30 mt-2 w-64 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
+        <div className="absolute right-0 z-30 mt-2 w-72 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg">
           <div className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-400">
-            快速切换工作角色（JWT RBAC）
+            四类 RBAC 角色切换（服务端硬隔离）
           </div>
           {accounts.map((acc) => {
             const active = currentUser?.role === acc.role;
@@ -82,13 +99,23 @@ export function RoleSwitcher({
                     : 'text-slate-700 hover:bg-slate-50'
                 }`}
               >
-                <div>
-                  <div>
-                    {acc.role_label} · {acc.display_name}
+                <div className="min-w-0 pr-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate">{acc.display_name}</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                        ROLE_BADGE_MAP[acc.role] ?? 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {acc.role_label}
+                    </span>
                   </div>
-                  <div className="text-[11px] text-slate-400">{acc.department}</div>
+                  <div className="mt-0.5 truncate text-[11px] text-slate-400">
+                    {acc.department}
+                    {acc.role === 'tenant_user' ? ' · 仅可访问本企业数据' : ''}
+                  </div>
                 </div>
-                {active && <Shield className="h-3.5 w-3.5 text-indigo-600" />}
+                {active && <Shield className="h-3.5 w-3.5 shrink-0 text-indigo-600" />}
               </button>
             );
           })}
@@ -113,7 +140,7 @@ export function RoleSwitcher({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 p-4 backdrop-blur-xs">
           <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">园区工作人员账号登录</h3>
+              <h3 className="text-sm font-semibold text-slate-900">园区智营罗盘账号登录</h3>
               <button
                 type="button"
                 onClick={() => setLoginModalOpen(false)}
@@ -138,7 +165,7 @@ export function RoleSwitcher({
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="请输入工作人员密码"
+                  placeholder="请输入账号密码"
                   className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
                   required
                 />
@@ -149,7 +176,7 @@ export function RoleSwitcher({
                 disabled={busy}
                 className="w-full rounded-lg bg-indigo-600 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
               >
-                登录并获取令牌
+                登录并获取 JWT 令牌
               </button>
             </form>
           </div>

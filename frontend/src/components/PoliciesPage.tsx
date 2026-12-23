@@ -1,52 +1,73 @@
 import { useEffect, useState } from 'react';
-import { FileText, Search, Trash2, Upload } from 'lucide-react';
 import {
-  deletePolicyDocument,
-  fetchPolicies,
-  searchPolicies,
-  uploadPolicyDocument,
-} from '../api/client';
-import type { PolicyDocument, PolicySearchHit, UserInfo } from '../types/domain';
+  AlertTriangle,
+  BookOpen,
+  FileUp,
+  Lock,
+  Search,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
+import { fetchPolicies, searchPolicies, uploadPolicyFile } from '../api/client';
+import type { PolicyDocument, PolicySearchResponse, UserInfo } from '../types/domain';
 
 interface PoliciesPageProps {
   currentUser: UserInfo | null;
-  onDataChanged: () => void;
 }
 
-export function PoliciesPage({ currentUser, onDataChanged }: PoliciesPageProps) {
+const SAMPLE_QUERIES = [
+  '高新技术企业入驻研发办公有什么租金补贴政策？',
+  '2024 过渡期 50% 租金减免',
+  '内部招商底价授权矩阵 92折',
+  '火星殖民地宇宙飞船燃料采购补贴',
+];
+
+export function PoliciesPage({ currentUser }: PoliciesPageProps) {
   const [policies, setPolicies] = useState<PolicyDocument[]>([]);
-  const [query, setQuery] = useState('人工智能 高新技术企业 首年租金补贴');
-  const [hits, setHits] = useState<PolicySearchHit[]>([]);
+  const [query, setQuery] = useState('高新技术企业入驻研发办公有什么租金补贴政策？');
+  const [docTypeFilter, setDocTypeFilter] = useState('');
+  const [searchResult, setSearchResult] = useState<PolicySearchResponse | null>(null);
   const [searching, setSearching] = useState(false);
+
+  // 上传文档表单状态
   const [showUpload, setShowUpload] = useState(false);
+  const [file, setFile] = useState<File | null>(null);
   const [policyCode, setPolicyCode] = useState('');
   const [title, setTitle] = useState('');
-  const [category, setCategory] = useState('租金补贴');
-  const [industries, setIndustries] = useState('全行业');
-  const [maxAmount, setMaxAmount] = useState('50');
-  const [file, setFile] = useState<File | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [docType, setDocType] = useState('产业扶持政策');
+  const [visibility, setVisibility] = useState('public');
+  const [uploading, setUploading] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  const isTenant = currentUser?.role === 'tenant_user';
 
   async function loadPolicies() {
-    const list = await fetchPolicies();
-    setPolicies(list);
+    try {
+      const list = await fetchPolicies();
+      setPolicies(list);
+    } catch {
+      // 忽略异常
+    }
   }
 
   useEffect(() => {
     void loadPolicies();
-  }, []);
+  }, [currentUser?.username]);
 
-  async function handleSearch(e: React.FormEvent) {
-    e.preventDefault();
-    if (!query.trim()) return;
+  async function handleSearch(qOverride?: string) {
+    const q = (qOverride ?? query).trim();
+    if (!q) return;
     setSearching(true);
-    setError(null);
+    setFeedback(null);
     try {
-      const res = await searchPolicies({ query: query.trim(), top_k: 4 });
-      setHits(res.hits);
+      const res = await searchPolicies({
+        query: q,
+        doc_type: docTypeFilter || undefined,
+        top_k: 4,
+      });
+      setSearchResult(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '检索失败');
+      setFeedback(err instanceof Error ? err.message : '检索失败');
     } finally {
       setSearching(false);
     }
@@ -54,231 +75,298 @@ export function PoliciesPage({ currentUser, onDataChanged }: PoliciesPageProps) 
 
   async function handleUpload(e: React.FormEvent) {
     e.preventDefault();
-    if (!file) {
-      setError('请选择 .md / .txt / .pdf 政策文件');
-      return;
-    }
-    setError(null);
-    setNotice(null);
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('policy_code', policyCode);
-    formData.append('title', title);
-    formData.append('category', category);
-    formData.append('applicable_industries', industries);
-    formData.append('max_subsidy_amount', maxAmount);
+    if (!file || !policyCode.trim() || !title.trim()) return;
+    setUploading(true);
+    setFeedback(null);
     try {
-      const created = await uploadPolicyDocument(formData);
-      setNotice(`已上传并向量切片入库《${created.title}》（${created.chunk_count} 个切片）`);
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('policy_code', policyCode.trim());
+      fd.append('title', title.trim());
+      fd.append('doc_type', docType);
+      fd.append('visibility', visibility);
+      await uploadPolicyFile(fd);
       setPolicyCode('');
       setTitle('');
       setFile(null);
       setShowUpload(false);
+      setFeedback('文档已完成父子分块并同步写入 Milvus 双路混合索引。');
       await loadPolicies();
-      onDataChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '上传政策文档失败');
-    }
-  }
-
-  async function handleDelete(id: number) {
-    setError(null);
-    try {
-      await deletePolicyDocument(id);
-      setNotice('政策文档及 Milvus 向量索引已删除');
-      await loadPolicies();
-      onDataChanged();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '删除失败');
+      setFeedback(err instanceof Error ? err.message : '文档上传失败');
+    } finally {
+      setUploading(false);
     }
   }
 
   return (
-    <div className="mx-auto max-w-6xl space-y-5">
-      {/* Milvus 混合语义检索栏 */}
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+    <div className="space-y-4">
+      {/* Milvus 双路混合检索区 */}
+      <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">
-              Milvus 产业政策知识库混合检索（RAG）
+            <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+              <Sparkles className="h-4 w-4 text-indigo-600" />
+              Policy RAG 在线混合检索（Milvus Dense + Sparse WeightedRanker + BGE-Reranker）
             </h2>
-            <p className="text-xs text-slate-500">
-              支持向量语义相似度 + 行业/资质/楼宇类型元数据过滤，返回带原文出处的条款片段。
+            <p className="mt-0.5 text-xs text-slate-500">
+              自动过滤过期废止政策、按 RBAC 角色隔离内部资料，低置信度命中触发证据质检明确拒答并附原文出处。
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowUpload((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            上传政策文档（MD / TXT / PDF）
-          </button>
+          {!isTenant && (
+            <button
+              type="button"
+              onClick={() => setShowUpload((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
+            >
+              <FileUp className="h-3.5 w-3.5" />
+              上传政策 / SOP 文档
+            </button>
+          )}
         </div>
 
-        <form onSubmit={(e) => void handleSearch(e)} className="flex gap-2">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleSearch();
+          }}
+          className="mt-3 flex flex-wrap gap-2"
+        >
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="输入行业、资质或补贴关键词，例如：机器人 厂房改造 租金补贴"
-            className="flex-1 rounded-lg border border-slate-200 px-3.5 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+            placeholder="输入政策咨询问题、补贴条件、物业维保范围或应急规范…"
+            className="min-w-[260px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none"
           />
+          <select
+            value={docTypeFilter}
+            onChange={(e) => setDocTypeFilter(e.target.value)}
+            className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-700"
+          >
+            <option value="">全部文档类型</option>
+            <option value="产业扶持政策">产业扶持政策</option>
+            <option value="招商与入驻规则">招商与入驻规则</option>
+            <option value="企业服务与物业维保规范">企业服务与物业维保规范</option>
+            <option value="物业与安全应急指南">物业与安全应急指南</option>
+          </select>
           <button
             type="submit"
             disabled={searching}
             className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-60"
           >
             <Search className="h-3.5 w-3.5" />
-            {searching ? '检索中...' : '语义检索'}
+            {searching ? '检索精排中…' : '混合检索'}
           </button>
         </form>
 
-        {hits.length > 0 && (
-          <div className="mt-4 space-y-2.5">
-            <div className="text-xs font-semibold text-slate-700">命中条款（{hits.length}）</div>
-            {hits.map((hit) => (
-              <div
-                key={`${hit.policy_id}-${hit.chunk_index}`}
-                className="rounded-lg border border-indigo-100 bg-indigo-50/40 p-3 text-xs"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="font-semibold text-slate-900">
-                    [{hit.policy_code}] {hit.title}
-                  </div>
-                  <span className="rounded-full bg-white px-2 py-0.5 font-mono text-[11px] font-medium text-indigo-700 ring-1 ring-indigo-200">
-                    相关度 {(hit.score * 100).toFixed(1)}%
-                  </span>
-                </div>
-                <p className="mt-1.5 leading-relaxed text-slate-700">{hit.snippet}</p>
-                <div className="mt-1.5 text-[11px] text-slate-500">
-                  类别：{hit.category} · 单家上限：{hit.max_subsidy_amount} 万元
-                </div>
-              </div>
-            ))}
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] text-slate-400">典型验证问句：</span>
+          {SAMPLE_QUERIES.map((sq) => (
+            <button
+              key={sq}
+              type="button"
+              onClick={() => {
+                setQuery(sq);
+                void handleSearch(sq);
+              }}
+              className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] text-slate-600 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+            >
+              {sq}
+            </button>
+          ))}
+        </div>
+
+        {feedback && (
+          <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+            {feedback}
           </div>
         )}
-      </div>
 
-      {(notice || error) && (
-        <div
-          className={`rounded-xl border px-4 py-2.5 text-xs font-medium ${
-            error
-              ? 'border-rose-200 bg-rose-50 text-rose-700'
-              : 'border-emerald-200 bg-emerald-50 text-emerald-700'
-          }`}
-        >
-          {error || notice}
-        </div>
-      )}
-
-      {/* 上传新政策表单 */}
-      {showUpload && (
-        <form
-          onSubmit={(e) => void handleUpload(e)}
-          className="grid gap-3 rounded-xl border border-slate-200 bg-white p-5 text-xs shadow-sm md:grid-cols-3"
-        >
-          <input
-            placeholder="政策编号（如 XH-POL-2026-07）"
-            value={policyCode}
-            onChange={(e) => setPolicyCode(e.target.value)}
-            className="rounded-lg border border-slate-200 px-3 py-2"
-            required
-          />
-          <input
-            placeholder="政策标题"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            className="rounded-lg border border-slate-200 px-3 py-2"
-            required
-          />
-          <select
-            value={category}
-            onChange={(e) => setCategory(e.target.value)}
-            className="rounded-lg border border-slate-200 px-3 py-2"
+        {/* 上传表单抽屉 */}
+        {showUpload && !isTenant && (
+          <form
+            onSubmit={(e) => void handleUpload(e)}
+            className="mt-3 grid grid-cols-1 gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 md:grid-cols-5"
           >
-            <option value="租金补贴">租金补贴</option>
-            <option value="研发资助">研发资助</option>
-            <option value="人才奖励">人才奖励</option>
-            <option value="税收返还">税收返还</option>
-            <option value="入驻扶持">入驻扶持</option>
-          </select>
-          <input
-            placeholder="适用行业（逗号分隔）"
-            value={industries}
-            onChange={(e) => setIndustries(e.target.value)}
-            className="rounded-lg border border-slate-200 px-3 py-2"
-          />
-          <input
-            type="number"
-            placeholder="单家补贴上限（万元）"
-            value={maxAmount}
-            onChange={(e) => setMaxAmount(e.target.value)}
-            className="rounded-lg border border-slate-200 px-3 py-2"
-          />
-          <input
-            type="file"
-            accept=".md,.txt,.pdf"
-            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-            className="rounded-lg border border-slate-200 px-2 py-1.5"
-            required
-          />
-          <div className="md:col-span-3 flex justify-end">
-            <button
-              type="submit"
-              className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-700"
+            <input
+              value={policyCode}
+              onChange={(e) => setPolicyCode(e.target.value)}
+              placeholder="文档编号（如 POL-2026-08）"
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+              required
+            />
+            <input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="文档标题"
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+              required
+            />
+            <select
+              value={docType}
+              onChange={(e) => setDocType(e.target.value)}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
             >
-              解析切片并写入 Milvus
-            </button>
-          </div>
-        </form>
-      )}
+              <option value="产业扶持政策">产业扶持政策</option>
+              <option value="招商与入驻规则">招商与入驻规则</option>
+              <option value="企业服务与物业维保规范">企业服务与物业维保规范</option>
+              <option value="物业与安全应急指南">物业与安全应急指南</option>
+            </select>
+            <select
+              value={visibility}
+              onChange={(e) => setVisibility(e.target.value)}
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+            >
+              <option value="public">公开可见（含租户）</option>
+              <option value="internal">仅园区内部可见</option>
+            </select>
+            <div className="flex items-center gap-2">
+              <input
+                type="file"
+                accept=".md,.txt,.pdf"
+                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                className="w-full text-[11px]"
+                required
+              />
+              <button
+                type="submit"
+                disabled={uploading}
+                className="shrink-0 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
+              >
+                {uploading ? '入库中' : '入库'}
+              </button>
+            </div>
+          </form>
+        )}
 
-      {/* 政策台账列表 */}
-      <div className="grid gap-4 md:grid-cols-2">
-        {policies.map((p) => (
-          <article
-            key={p.id}
-            className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
-          >
-            <div>
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <FileText className="h-4 w-4 shrink-0 text-indigo-600" />
-                  <h3 className="text-sm font-semibold text-slate-900">{p.title}</h3>
+        {/* 检索结果区 */}
+        {searchResult && (
+          <div className="mt-4 space-y-2.5 border-t border-slate-100 pt-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+              <span>
+                查询改写：<code className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-700">{searchResult.rewritten_query}</code>
+              </span>
+              <span>
+                最高精排分：<strong className="font-mono text-slate-900">{searchResult.top_score.toFixed(4)}</strong>（质检门槛 {searchResult.confidence_threshold}）
+              </span>
+            </div>
+
+            {!searchResult.evidence_sufficient ? (
+              <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <div>
+                  <div className="font-semibold">证据质检拦截 · 已触发安全拒答兜底</div>
+                  <p className="mt-1 leading-relaxed">{searchResult.fallback_notice}</p>
                 </div>
-                {currentUser?.role === 'admin' && (
-                  <button
-                    type="button"
-                    onClick={() => void handleDelete(p.id)}
-                    className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                    title="删除政策"
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {searchResult.hits.map((hit, idx) => (
+                  <div
+                    key={`${hit.policy_code}-${idx}`}
+                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs"
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-semibold text-indigo-900">{hit.citation}</div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="rounded bg-emerald-100 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-800">
+                          精排 {hit.rerank_score.toFixed(3)}
+                        </span>
+                        <span className="rounded bg-slate-200 px-2 py-0.5 font-mono text-[10px] text-slate-700">
+                          双路 {hit.hybrid_score.toFixed(3)}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="mt-2 whitespace-pre-wrap leading-relaxed text-slate-700">
+                      {hit.parent_content}
+                    </p>
+                    <div className="mt-2 text-[11px] text-slate-400">
+                      类型：{hit.doc_type} · 有效期：{hit.effective_date} 至 {hit.expiry_date} · 可见性：
+                      {hit.visibility === 'internal' ? '仅园区内部' : '公开'}
+                    </div>
+                  </div>
+                ))}
+                {searchResult.disclaimer && (
+                  <div className="text-[11px] text-slate-500">※ {searchResult.disclaimer}</div>
                 )}
               </div>
-              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span className="rounded bg-slate-100 px-2 py-0.5 font-mono text-slate-600">
-                  {p.policy_code}
-                </span>
-                <span className="rounded bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700">
-                  {p.category}
-                </span>
-                <span className="rounded bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700">
-                  最高 {p.max_subsidy_amount} 万元
-                </span>
-                <span className="text-slate-400">Milvus 切片：{p.chunk_count}</span>
-              </div>
-              <p className="mt-2.5 line-clamp-3 text-xs leading-relaxed text-slate-600">
-                {p.content}
-              </p>
-            </div>
-            <div className="mt-3 border-t border-slate-100 pt-2 text-[11px] text-slate-400">
-              适用行业：{p.applicable_industries.join(' / ')} · 有效期至 {p.expiry_date}
-            </div>
-          </article>
-        ))}
-      </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* 知识库文档全量台账 */}
+      <section className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+        <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+          <h3 className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+            <BookOpen className="h-4 w-4 text-indigo-600" />
+            知识库文档台账（共 {policies.length} 份 · 父块存 PostgreSQL / 子块入 Milvus）
+          </h3>
+          {isTenant && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-amber-700">
+              <Lock className="h-3 w-3" />
+              租户视图已自动屏蔽内部招商底价规范文档
+            </span>
+          )}
+        </div>
+        <table className="w-full text-left text-xs">
+          <thead>
+            <tr className="border-b border-slate-100 bg-slate-50/80 text-[11px] text-slate-500">
+              <th className="px-4 py-2.5 font-medium">编号 / 版本</th>
+              <th className="px-4 py-2.5 font-medium">文档标题与类型</th>
+              <th className="px-4 py-2.5 font-medium">权限范围</th>
+              <th className="px-4 py-2.5 font-medium">有效期与状态</th>
+              <th className="px-4 py-2.5 font-medium">父 / 子分块数</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {policies.map((p) => (
+              <tr key={p.id} className="hover:bg-slate-50/70">
+                <td className="px-4 py-2.5 font-mono text-slate-700">
+                  <div className="font-semibold text-slate-900">{p.policy_code}</div>
+                  <div className="text-[10px] text-slate-400">{p.version}</div>
+                </td>
+                <td className="px-4 py-2.5">
+                  <div className="font-medium text-slate-900">{p.title}</div>
+                  <div className="text-[11px] text-slate-400">
+                    {p.doc_type} · {p.category}
+                  </div>
+                </td>
+                <td className="px-4 py-2.5">
+                  {p.visibility === 'internal' ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700">
+                      <Lock className="h-3 w-3" />
+                      仅内部可见
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                      <ShieldCheck className="h-3 w-3" />
+                      全员公开
+                    </span>
+                  )}
+                </td>
+                <td className="px-4 py-2.5">
+                  <div className="font-mono text-[11px] text-slate-600">
+                    {p.effective_date} ~ {p.expiry_date}
+                  </div>
+                  <span
+                    className={`mt-0.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                      p.status === 'active'
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : 'bg-slate-200 text-slate-600'
+                    }`}
+                  >
+                    {p.status === 'active' ? '现行有效' : '已废止（检索自动过滤）'}
+                  </span>
+                </td>
+                <td className="px-4 py-2.5 font-mono text-slate-600">
+                  {p.parent_chunk_count} 父 / {p.child_chunk_count} 子
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
     </div>
   );
 }

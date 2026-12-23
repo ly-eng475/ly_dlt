@@ -1,320 +1,337 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import App from './App';
-import type { InfraHealthResponse, SystemOverviewResponse } from './types/system';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from './App';
 
-const overviewFixture: SystemOverviewResponse = {
-  app_name: '星河智谷 · 园区招商与企服智能工作台',
-  park_name: '星河智谷产业园',
-  version: '0.1.0',
-  llm_mode: 'local',
-  llm_engine_label: '内置本地引擎',
-  mcp: {
-    path: '/mcp',
-    transport: 'Streamable HTTP (FastMCP)',
-    planned_tool_count: 11,
-    status: '运行中（11 个工具已注册）',
-  },
-  agents: [
-    {
-      key: 'LeasingAdvisor',
-      name: '招商方案 Agent',
-      role: '招商选址与方案策划',
-      summary: '解析企业画像并协同空间、政策与测算工具输出定制方案书。',
-      tool_domains: ['空间房源工具', '政策 RAG 工具'],
-      hitl_gates: ['方案书定稿确认'],
-    },
-    {
-      key: 'ComplianceReview',
-      name: '合规风控 Agent',
-      role: '独立合规审查与红线把关',
-      summary: '核验准入与底价红线，越权项触发审批主管特批。',
-      tool_domains: ['测算与合规工具'],
-      hitl_gates: ['超底价特批卡点'],
-    },
-    {
-      key: 'TenantOps',
-      name: '企服运营 Agent',
-      role: '入驻交付拆单与在园运营',
-      summary: '负责跨部门入驻拆单、在园巡检预警与企服工单派发。',
-      tool_domains: ['租户与工单工具'],
-      hitl_gates: ['跨部门入驻拆单确认'],
-    },
-  ],
-};
-
-const healthyInfraFixture: InfraHealthResponse = {
-  status: 'healthy',
-  checked_at: '2026-12-22T14:00:00Z',
-  services: {
-    postgres: {
-      name: 'PostgreSQL',
-      status: 'healthy',
-      latency_ms: 3.2,
-      detail: 'localhost:5432/park_platform 连接正常',
-    },
-    redis: {
-      name: 'Redis',
-      status: 'healthy',
-      latency_ms: 1.4,
-      detail: 'localhost:6379 PING 正常',
-    },
-    milvus: {
-      name: 'Milvus',
-      status: 'healthy',
-      latency_ms: 5.1,
-      detail: 'localhost:19530 向量服务就绪',
-    },
-  },
-};
-
-const degradedInfraFixture: InfraHealthResponse = {
-  status: 'degraded',
-  checked_at: '2026-12-22T14:01:00Z',
-  services: {
-    postgres: {
-      name: 'PostgreSQL',
-      status: 'healthy',
-      latency_ms: 2.8,
-      detail: 'localhost:5432/park_platform 连接正常',
-    },
-    redis: {
-      name: 'Redis',
-      status: 'unavailable',
-      latency_ms: 12.0,
-      detail: '连接失败：ConnectionError',
-    },
-    milvus: {
-      name: 'Milvus',
-      status: 'healthy',
-      latency_ms: 4.9,
-      detail: 'localhost:19530 向量服务就绪',
-    },
-  },
-};
-
-const accountsFixture = [
-  {
-    id: 1,
-    username: 'chen_leasing',
-    display_name: '陈明远',
-    role: 'leasing_manager',
-    role_label: '招商专员',
-    department: '产业招商部',
-  },
-  {
-    id: 2,
-    username: 'lin_director',
-    display_name: '林致远',
-    role: 'approval_director',
-    role_label: '审批主管',
-    department: '园区运营管理中心',
-  },
-];
-
-const summaryFixture = {
-  total_units: 11,
-  available_units: 6,
-  leased_units: 5,
-  occupancy_rate: 45.5,
-  active_leads: 3,
-  total_policies: 6,
-  active_tenants: 5,
-  pending_approvals: 1,
-  open_alerts: 3,
-  open_workorders: 2,
-};
-
-const workflowFixture = {
-  id: 1,
-  thread_id: 'lease-2-abc12345',
-  workflow_type: 'leasing',
-  target_id: 2,
-  status: 'waiting_approval',
-  current_node: 'compliance_review',
-  pending_gate: 'discount_approval',
-  required_role: 'approval_director',
-  required_role_label: '审批主管',
-  pending_payload: {
-    gate: 'discount_approval',
-    gate_label: '超底价 / 合规风控特批',
-    company_name: '擎天精密机器人有限公司',
-    summary: '报价 50 元低于底价 54 元，需审批主管特批。',
-  },
-  result_payload: {},
-  proposal_markdown: '# 星河智谷产业园定制招商入驻方案书\n\n目标企业：擎天精密机器人有限公司',
-  trace_events: [
-    {
-      id: 'ev1',
-      timestamp: '2026-12-22T14:00:00Z',
-      thread_id: 'lease-2-abc12345',
-      event_type: 'mcp_tool_call',
-      agent: 'LeasingAdvisor',
-      summary: '调用 MCP 工具 search_units',
-      payload: { tool_name: 'search_units' },
-    },
-  ],
-  created_by: '陈明远',
-  created_at: '2026-12-22T14:00:00Z',
-  updated_at: '2026-12-22T14:00:00Z',
-};
-
-function stubApiResponses(infraQueue: InfraHealthResponse[]) {
-  let infraIndex = 0;
-  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    const jsonResp = (data: unknown) =>
-      new Response(JSON.stringify(data), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-
-    if (url.includes('/api/v1/system/overview')) return jsonResp(overviewFixture);
-    if (url.includes('/api/v1/health/infra')) {
-      const data = infraQueue[Math.min(infraIndex, infraQueue.length - 1)];
-      infraIndex += 1;
-      return jsonResp(data);
-    }
-    if (url.includes('/api/v1/dashboard/summary')) return jsonResp(summaryFixture);
-    if (url.includes('/api/v1/approvals/pending')) return jsonResp([workflowFixture]);
-    if (url.includes('/api/v1/auth/accounts')) return jsonResp(accountsFixture);
-    if (url.includes('/api/v1/auth/switch-role')) {
-      const body = JSON.parse(String(init?.body ?? '{}')) as { role?: string };
-      const user =
-        accountsFixture.find((a) => a.role === body.role) ?? accountsFixture[0];
-      return jsonResp({ access_token: 'jwt-token', token_type: 'bearer', user });
-    }
-    if (url.includes('/api/v1/auth/me')) return jsonResp(accountsFixture[0]);
-    if (url.includes('/api/v1/leads')) {
-      return jsonResp([
-        {
-          id: 2,
-          company_name: '擎天精密机器人有限公司',
-          industry: '机器人',
-          contact_name: '顾振华',
-          contact_phone: '13910965520',
-          required_area_sqm: 820,
-          budget_per_sqm: 50,
-          min_floor_height_m: 6,
-          min_load_kn: 10,
-          qualifications: ['专精特新'],
-          headcount: 95,
-          expected_move_in_date: '2027-02-20',
-          special_requirements: '',
-          status: 'pending_approval',
-          assigned_user_id: 1,
-        },
-      ]);
-    }
-    if (url.includes('/api/v1/workflows')) return jsonResp([workflowFixture]);
-    if (url.includes('/api/v1/mcp/tools')) {
-      return jsonResp({
-        endpoint: '/mcp',
-        transport: 'Streamable HTTP (FastMCP)',
-        total_tools: 11,
-        tools: [
-          {
-            name: 'search_units',
-            domain: '空间房源工具',
-            description: '筛选园区可租房源并多维评分。',
-            parameters: { required_area_sqm: '需求面积' },
-            call_count: 5,
-            avg_latency_ms: 4.2,
-            last_called_at: null,
-          },
-        ],
-      });
-    }
-    if (url.includes('/api/v1/policies')) return jsonResp([]);
-    if (url.includes('/api/v1/workorders')) return jsonResp([]);
-    if (url.includes('/api/v1/tenants')) return jsonResp([]);
-    if (url.includes('/api/v1/alerts')) return jsonResp([]);
-    return jsonResp({});
+function jsonResponse(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
   });
-  vi.stubGlobal('fetch', fetchMock);
-  return fetchMock;
 }
 
-afterEach(() => {
-  cleanup();
-  window.localStorage.clear();
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
-});
+describe('园区智营罗盘（ParkOps Agent）前端工作台', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    const sessionsStore = [
+      {
+        id: 1,
+        thread_id: 'ops-hitl-01',
+        username: 'wang_director',
+        user_role: 'park_admin',
+        user_role_label: '园区总经理',
+        title: '给星云科技筛房并建明天回访任务',
+        messages: [
+          {
+            id: 'm1',
+            role: 'user',
+            content: '给星云科技筛房、算3年租金方案，并建明天回访任务',
+            sender_name: '王志远',
+            timestamp: '2026-12-23T09:00:00Z',
+          },
+          {
+            id: 'm2',
+            role: 'assistant',
+            content: '已完成房源匹配与 36 个月租赁测算，待确认后创建招商跟进任务。',
+            agents: ['AssetDecisionAgent'],
+            pipeline_stage: 'step4_hitl',
+            timestamp: '2026-12-23T09:00:02Z',
+          },
+        ],
+        active_agents: ['AssetDecisionAgent'],
+        pipeline_stage: 'step4_hitl',
+        status: 'waiting_hitl',
+        pending_hitl: {
+          thread_id: 'ops-hitl-01',
+          agent: 'AssetDecisionAgent',
+          tool_name: 'create_leasing_followup_task',
+          action_label: '创建招商跟进任务',
+          risk_level: 'L1',
+          risk_label: 'L1 本人确认写入',
+          initiator_username: 'wang_director',
+          initiator_display_name: '王志远',
+          required_approver_role: 'park_admin',
+          required_approver_roles: ['park_admin', 'leasing_manager'],
+          modify_round: 0,
+          security_checks: ['Pydantic 入参校验通过', 'RBAC 角色鉴权通过', '风险分级 L1'],
+          preview_arguments: {
+            company_name: '星云科技',
+            unit_code: 'A2-0802',
+            followup_time: '2026-12-24 10:00',
+            assignee_name: '陈明远',
+          },
+        },
+        pending_risk_level: 'L1',
+        required_approver_role: 'park_admin',
+        required_approver_role_label: '园区总经理',
+        trace_events: [
+          {
+            type: 'supervisor_route',
+            agent: 'Supervisor',
+            message: '第 1 步按需唤醒 AssetDecisionAgent',
+            payload: {},
+            timestamp: '2026-12-23T09:00:01Z',
+          },
+        ],
+        created_at: '2026-12-23T09:00:00Z',
+        updated_at: '2026-12-23T09:00:02Z',
+      },
+    ];
 
-describe('星河智谷全生命周期多 Agent 工作台', () => {
-  it('正确渲染运营总览 KPI、待审批卡点、3 核心 Agent 与全部健康基础设施状态', async () => {
-    stubApiResponses([healthyInfraFixture]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const method = (init?.method ?? 'GET').toUpperCase();
 
-    render(<App />);
-
-    expect(screen.getByText('星河智谷产业园')).toBeInTheDocument();
-    await waitFor(() => {
-      expect(screen.getByText('招商方案 Agent')).toBeInTheDocument();
-    });
-    expect(screen.getByText('合规风控 Agent')).toBeInTheDocument();
-    expect(screen.getByText('企服运营 Agent')).toBeInTheDocument();
-    expect(screen.getByText('6 / 11')).toBeInTheDocument();
-    expect(screen.getByText(/待处理人工审批卡点/)).toBeInTheDocument();
-    expect(screen.getByText('全部健康')).toBeInTheDocument();
-    expect(screen.getAllByText('正常')).toHaveLength(3);
-  });
-
-  it('在中间件不可用时展示降级状态，点击刷新按钮重新探测并恢复', async () => {
-    const fetchMock = stubApiResponses([degradedInfraFixture, healthyInfraFixture]);
-
-    render(<App />);
-
-    await waitFor(() => {
-      expect(screen.getByText('部分降级')).toBeInTheDocument();
-    });
-    expect(screen.getByText('不可用')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: /刷新状态/ }));
-
-    await waitFor(() => {
-      expect(screen.getByText('全部健康')).toBeInTheDocument();
-    });
-    const infraCalls = fetchMock.mock.calls.filter(([url]) =>
-      String(url).includes('/api/v1/health/infra')
+        if (url.endsWith('/api/v1/system/overview')) {
+          return jsonResponse({
+            app_name: '园区智营罗盘（ParkOps Agent）',
+            park_name: '天开智创产业园',
+            version: '1.0.0',
+            llm_mode: 'local',
+            llm_engine_label: '内置本地引擎',
+            emergency_hotline: '022-88669119 / 119',
+            mcp: {
+              path: '/mcp',
+              transport: 'Streamable HTTP (FastMCP)',
+              planned_tool_count: 15,
+              status: '运行中（15 个业务工具已注册）',
+            },
+            agents: [
+              {
+                key: 'ParkInsightAgent',
+                name: '经营分析助手',
+                role: '园区出租率、空置率与企业分布分析',
+                risk_badge: '纯只读 L0',
+                summary: '查询经营 KPI、楼宇空置时长与企业分布。',
+                tools: ['query_park_kpis', 'query_occupancy_statistics', 'query_enterprise_distribution'],
+                hitl_gates: [],
+              },
+              {
+                key: 'AssetDecisionAgent',
+                name: '招商匹配助手',
+                role: '空置房源检索、需求匹配与租赁测算',
+                risk_badge: '4 L0 + 1 L1',
+                summary: '筛房匹配与租赁测算草稿。',
+                tools: ['query_vacant_spaces', 'create_leasing_followup_task'],
+                hitl_gates: ['L1 招商跟进任务创建确认'],
+              },
+              {
+                key: 'EnterpriseServiceAgent',
+                name: '企业综合服务助手',
+                role: '政策咨询(RAG)、企服申请与故障报修三合一',
+                risk_badge: 'L0 + L1 + L2',
+                summary: 'Policy RAG 政策问答与统一工单闭环。',
+                tools: ['retrieve_industry_policy', 'create_service_ticket', 'assign_ticket'],
+                hitl_gates: ['L1 工单提交确认', 'L2 工单派单审批'],
+              },
+            ],
+          });
+        }
+        if (url.endsWith('/api/v1/health/infra')) {
+          return jsonResponse({
+            overall_status: 'healthy',
+            checked_at: '2026-12-23T09:00:00Z',
+            services: [
+              { name: 'PostgreSQL', status: 'healthy', latency_ms: 6, endpoint: '127.0.0.1:5432', detail: '已连通' },
+              { name: 'Redis', status: 'healthy', latency_ms: 2, endpoint: '127.0.0.1:6379', detail: '已连通' },
+              { name: 'Milvus', status: 'healthy', latency_ms: 11, endpoint: '127.0.0.1:19530', detail: '已连通' },
+            ],
+          });
+        }
+        if (url.endsWith('/api/v1/auth/accounts')) {
+          return jsonResponse([
+            {
+              id: 1,
+              username: 'wang_director',
+              display_name: '王志远',
+              role: 'park_admin',
+              role_label: '园区总经理',
+              department: '园区管委会',
+              tenant_id: null,
+            },
+            {
+              id: 4,
+              username: 'tenant_xingyun',
+              display_name: '李明（星云智联）',
+              role: 'tenant_user',
+              role_label: '入驻企业租户',
+              department: '星云智联科技有限公司',
+              tenant_id: 1,
+            },
+          ]);
+        }
+        if (url.endsWith('/api/v1/auth/switch-role') && method === 'POST') {
+          return jsonResponse({
+            access_token: 'tok-admin',
+            token_type: 'bearer',
+            user: {
+              id: 1,
+              username: 'wang_director',
+              display_name: '王志远',
+              role: 'park_admin',
+              role_label: '园区总经理',
+              department: '园区管委会',
+              tenant_id: null,
+            },
+          });
+        }
+        if (url.endsWith('/api/v1/chat/sessions')) {
+          return jsonResponse(sessionsStore);
+        }
+        if (url.endsWith('/api/v1/approvals/ops-hitl-01/decide') && method === 'POST') {
+          return jsonResponse({
+            ...sessionsStore[0],
+            status: 'completed',
+            pipeline_stage: 'step5_completed',
+            pending_hitl: {},
+            pending_risk_level: null,
+            messages: [
+              ...sessionsStore[0].messages,
+              {
+                id: 'm3',
+                role: 'assistant',
+                content: '二次复查通过，已成功创建招商跟进任务 LT-2026-0009。',
+                timestamp: '2026-12-23T09:01:00Z',
+              },
+            ],
+          });
+        }
+        if (url.endsWith('/api/v1/dashboard/summary')) {
+          return jsonResponse({
+            total_buildings: 6,
+            total_units: 48,
+            leased_units: 32,
+            available_units: 16,
+            vacant_over_30d_units: 9,
+            total_area_sqm: 42000,
+            leased_area_sqm: 29400,
+            vacant_area_sqm: 12600,
+            occupancy_rate: 70.0,
+            vacancy_rate: 30.0,
+            monthly_rent_wan: 268.5,
+            active_tenants: 32,
+            active_leads: 12,
+            active_policies: 8,
+            open_tickets: 14,
+            pending_hitl: 1,
+            total_tool_calls: 24,
+            industry_distribution: [{ industry: '人工智能', count: 8 }],
+            building_stats: [
+              {
+                code: 'A1',
+                name: '智创研发 A1 栋',
+                building_type: '研发办公',
+                total_units: 8,
+                vacant_units: 2,
+                vacant_over_30d: 1,
+                total_area_sqm: 7200,
+                vacant_area_sqm: 1600,
+                occupancy_rate: 77.8,
+              },
+            ],
+          });
+        }
+        if (url.endsWith('/api/v1/approvals/pending')) {
+          return jsonResponse(sessionsStore);
+        }
+        if (url.endsWith('/api/v1/policies')) {
+          return jsonResponse([
+            {
+              id: 1,
+              policy_code: 'POL-2026-01',
+              title: '2026 年人工智能与软件信息产业租金补贴办法',
+              doc_type: '产业扶持政策',
+              category: '租金补贴',
+              visibility: 'public',
+              version: 'v2026.1',
+              applicable_industries: ['人工智能'],
+              applicable_qualifications: ['高新技术企业'],
+              applicable_building_types: ['研发办公'],
+              max_subsidy_amount: 80,
+              subsidy_rate: 0.25,
+              effective_date: '2026-01-01',
+              expiry_date: '2027-12-31',
+              status: 'active',
+              source_filename: 'pol_2026_01.md',
+              content: '高新技术企业可享受最高 25% 租金补贴。',
+              parent_chunk_count: 3,
+              child_chunk_count: 4,
+            },
+          ]);
+        }
+        if (url.endsWith('/api/v1/policies/search') && method === 'POST') {
+          return jsonResponse({
+            query: '火星殖民地宇宙飞船燃料采购补贴',
+            rewritten_query: '火星殖民地宇宙飞船燃料采购补贴',
+            evidence_sufficient: false,
+            confidence_threshold: 0.35,
+            top_score: 0.14,
+            fallback_notice: '当前有效政策知识库中未检索到足够依据，建议转人工企服专员核实。',
+            hits: [],
+          });
+        }
+        if (url.endsWith('/api/v1/mcp/tools')) {
+          return jsonResponse({
+            endpoint: '/mcp',
+            transport: 'Streamable HTTP (FastMCP)',
+            total_tools: 15,
+            tools: [
+              {
+                name: 'query_park_kpis',
+                agent: 'ParkInsightAgent',
+                domain: '经营分析',
+                risk_level: 'L0',
+                requires_hitl: false,
+                allowed_caller_roles: ['park_admin', 'leasing_manager'],
+                description: '查询园区整体出租率、空置率与月度租金营收',
+                parameters: {},
+                call_count: 5,
+                avg_latency_ms: 4.2,
+                last_called_at: '2026-12-23T09:00:00Z',
+              },
+            ],
+          });
+        }
+        return jsonResponse([]);
+      }),
     );
-    expect(infraCalls).toHaveLength(2);
   });
 
-  it('支持切换至招商智能工作台查看 3 Agent 拓扑、HITL 卡点与 MCP 调用轨迹', async () => {
-    stubApiResponses([healthyInfraFixture]);
-
-    render(<App />);
-
-    await waitFor(() => {
-      expect(screen.getByText('招商方案 Agent')).toBeInTheDocument();
-    });
-
-    fireEvent.click(screen.getByRole('button', { name: '招商智能工作台' }));
-
-    await waitFor(() => {
-      expect(screen.getByText(/多 Agent 协作拓扑/)).toBeInTheDocument();
-    });
-    expect(screen.getByText(/人工审批卡点：超底价/)).toBeInTheDocument();
-    expect(screen.getByText('调用 MCP 工具 search_units')).toBeInTheDocument();
-    expect(screen.getByText('导出 Markdown')).toBeInTheDocument();
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
-  it('支持切换至 MCP 工具中心查看已注册标准工具与调用次数', async () => {
-    stubApiResponses([healthyInfraFixture]);
-
+  it('渲染园区智营罗盘五步流水线并支持 L1 HITL 决策确认', async () => {
     render(<App />);
 
-    await waitFor(() => {
-      expect(screen.getByText('招商方案 Agent')).toBeInTheDocument();
-    });
+    expect(await screen.findByText('园区智营罗盘')).toBeInTheDocument();
+    expect(await screen.findByText(/ParkOps Agent 五步全景协同流水线/)).toBeInTheDocument();
+    expect(await screen.findByText(/L1 本人确认写入 · 创建招商跟进任务/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'MCP 工具中心' }));
+    const approveBtn = await screen.findByRole('button', { name: /决策 A：确认并写入系统/ });
+    fireEvent.click(approveBtn);
 
     await waitFor(() => {
-      expect(screen.getByText(/标准 FastMCP 工具服务端点/)).toBeInTheDocument();
+      expect(screen.getByText(/LT-2026-0009/)).toBeInTheDocument();
     });
-    expect(screen.getByText('search_units')).toBeInTheDocument();
-    expect(screen.getByText('调用 5 次')).toBeInTheDocument();
+  });
+
+  it('可切换经营分析看板、Policy RAG 证据质检拒答与 MCP 15 工具中心', async () => {
+    render(<App />);
+    await screen.findByText('园区智营罗盘');
+
+    fireEvent.click(screen.getAllByRole('button', { name: /经营分析看板/ })[0]);
+    expect(await screen.findByText('70%')).toBeInTheDocument();
+    expect(await screen.findByText(/智创研发 A1 栋/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole('button', { name: /Policy RAG 知识库/ })[0]);
+    expect(await screen.findByText('POL-2026-01')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '混合检索' }));
+    expect(await screen.findByText(/证据质检拦截 · 已触发安全拒答兜底/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole('button', { name: /MCP 15 工具中心/ })[0]);
+    expect(await screen.findByText(/FastMCP 15 业务工具标准目录/)).toBeInTheDocument();
+    expect(await screen.findAllByText('query_park_kpis')).not.toHaveLength(0);
   });
 });

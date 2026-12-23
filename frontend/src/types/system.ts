@@ -1,5 +1,3 @@
-export type HealthState = 'healthy' | 'degraded' | 'unavailable';
-
 export interface HealthResponse {
   status: 'ok';
   service: string;
@@ -9,29 +7,27 @@ export interface HealthResponse {
   timestamp: string;
 }
 
-export interface ServiceHealth {
+export interface InfraServiceStatus {
   name: string;
-  status: HealthState;
-  latency_ms: number;
+  status: 'healthy' | 'unhealthy';
+  latency_ms: number | null;
+  endpoint: string;
   detail: string;
 }
 
 export interface InfraHealthResponse {
-  status: 'healthy' | 'degraded';
+  overall_status: 'healthy' | 'degraded';
   checked_at: string;
-  services: {
-    postgres: ServiceHealth;
-    redis: ServiceHealth;
-    milvus: ServiceHealth;
-  };
+  services: InfraServiceStatus[];
 }
 
 export interface AgentOverview {
   key: string;
   name: string;
   role: string;
+  risk_badge: string;
   summary: string;
-  tool_domains: string[];
+  tools: string[];
   hitl_gates: string[];
 }
 
@@ -48,6 +44,7 @@ export interface SystemOverviewResponse {
   version: string;
   llm_mode: 'external' | 'local';
   llm_engine_label: string;
+  emergency_hotline: string;
   mcp: McpEndpointOverview;
   agents: AgentOverview[];
 }
