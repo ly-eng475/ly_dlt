@@ -1,91 +1,47 @@
-# 星河智谷 · 园区招商与企服智能工作台
+# 园区智营罗盘（ParkOps Agent）
 
-基于 **FastAPI + LangGraph（3 核心 Agent）+ FastMCP 标准工具服务 + React/TypeScript** 构建的产业园区招商与企业服务全生命周期智能工作台，底层采用 **PostgreSQL + Redis + Milvus** 基础设施支撑。
+面向产业园区运营管理与企业综合服务场景的 **AI 智慧运营与企业服务协同平台**，基于 **FastAPI + LangGraph（Supervisor + 3 专业 Agent）+ FastMCP（15 个标准工具）+ Milvus（Dense/Sparse `WeightedRanker` + 父子分块 Policy RAG）+ PostgreSQL + Redis + React/TypeScript** 构建。
 
-详细架构设计与 6 阶段里程碑规划请查看 [docs/architecture.md](docs/architecture.md)。
+完整架构与五步安全流水线说明请查看 [docs/architecture.md](docs/architecture.md)。
 
 ---
 
-## 环境要求
+## 核心特性
 
-- **Docker Desktop**（已内置 Docker Compose v2）
-- **Python 3.13**（本地后端开发）
-- **Node.js 22+ / npm**（本地前端开发）
+1. **Supervisor + 3 专业 Agent 协同**：`ParkInsightAgent`（经营分析）、`AssetDecisionAgent`（招商匹配）、`EnterpriseServiceAgent`（政策咨询 / 企服申请 / 故障报修三合一），按需单 Agent 或三 Agent 联合作战。
+2. **15 个 FastMCP 标准业务工具（`/mcp`）**：全量 Pydantic 参数校验 + PostgreSQL `tool_call_logs` 持久化追踪。
+3. **三道独立工具安检门 + HITL 三分支 + 二次复查**：Pydantic 入参校验 → RBAC/租户隔离硬鉴权 → L0/L1/L2 风险分级；对招商任务创建（L1）、工单提交（L1）、工单派单（L2）、工单关闭（L2）启用 LangGraph `interrupt()` + `PostgresSaver` 存盘，支持确认、修改绕回安检重检、取消/驳回，以及恢复后的权限、状态机与幂等键二次复查。
+4. **Policy RAG 防过期防幻觉**：4 类文档 Parent-Child 父子分块 + Milvus `FLOAT_VECTOR` & `SPARSE_FLOAT_VECTOR` 双路召回 + `WeightedRanker` + Rerank + 证据不足自动拒答。
+5. **🚨 紧急安全红线**：火灾、电梯困人、触电、严重漏水等危及人身安全事件跳过 AI 审批流，秒弹 24h 应急电话 / 119 指引并写入高危审计日志。
 
 ---
 
 ## 快速启动
 
-### 1. 准备环境变量
-
-将模板文件复制为 `.env`（默认配置可直接匹配本地 Docker 中间件；如需接入外部大模型，填写 `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`，留空则自动启用内置本地引擎）：
-
 ```powershell
-Copy-Item .env.example .env
-```
-
-### 2. 模式一：本地开发模式（推荐日常开发）
-
-仅通过 Docker Compose 启动基础设施中间件（PostgreSQL、Redis、Milvus Standalone）：
-
-```powershell
+# 1. 启动 PostgreSQL / Redis / Milvus 基础设施
 docker compose up -d
-docker compose ps
-```
 
-在宿主机启动后端（默认监听 `http://127.0.0.1:8000`）：
-
-```powershell
-python -m venv backend\.venv
-backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+# 2. 启动后端服务（http://127.0.0.1:8000，Swagger：/docs，MCP：/mcp/）
 backend\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload --host 0.0.0.0 --port 8000
-```
 
-在宿主机启动前端（默认监听 `http://localhost:5173`）：
-
-```powershell
+# 3. 启动前端工作台（http://localhost:5173）
 cd frontend
-npm.cmd install
 npm.cmd run dev
 ```
 
-### 3. 模式二：全栈容器模式
-
-一键构建并启动基础设施与前后端容器：
+## 自动化测试与评测
 
 ```powershell
-docker compose --profile fullstack up -d --build
-```
-
-启动完成后访问 `http://localhost:5173`，后端 API 文档位于 `http://localhost:8000/docs`。
-
----
-
-## 常用端口一览
-
-| 服务 | 默认端口 | 说明 |
-| :--- | :--- | :--- |
-| Frontend（Vite / Nginx） | `5173` | 园区招商与企服智能工作台前端 |
-| Backend（FastAPI & `/mcp`） | `8000` | REST / SSE 业务接口与 MCP 协议端点 |
-| PostgreSQL | `5432` | 业务关系型数据与 LangGraph Checkpointer |
-| Redis | `6379` | 多 Agent 事件总线与分布式锁 |
-| Milvus | `19530` / `9091` | 产业政策向量检索服务与健康检查端口 |
-
----
-
-## 运行自动化测试
-
-后端测试（Pytest）：
-
-```powershell
+# 后端全量测试
 cd backend
 .\.venv\Scripts\pytest.exe -v
-```
 
-前端测试与类型构建（Vitest + TypeScript + Vite）：
+# 一键运行自动化评测报告
+.\.venv\Scripts\python.exe -m eval.run_eval
 
-```powershell
-cd frontend
+# 前端测试与构建
+cd ..\frontend
 npm.cmd run test
 npm.cmd run build
 ```

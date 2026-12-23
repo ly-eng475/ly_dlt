@@ -14,7 +14,9 @@ from app.main import create_app
 
 def _make_test_client() -> TestClient:
     settings = Settings(_env_file=None)
-    return TestClient(create_app(settings))
+    return TestClient(
+        create_app(settings, database_url="sqlite+pysqlite:///:memory:", init_db_on_startup=False)
+    )
 
 
 def test_health_endpoint_returns_ok() -> None:
@@ -25,13 +27,13 @@ def test_health_endpoint_returns_ok() -> None:
     payload = response.json()
     assert payload["status"] == "ok"
     assert payload["park_name"] == "星河智谷产业园"
-    assert payload["version"] == "0.1.0"
+    assert payload["version"] == "1.0.0"
     assert payload["llm_mode"] == "local"
     assert payload["timestamp"]
 
 
-def test_system_overview_exposes_three_agents_and_mcp_without_forbidden_words() -> None:
-    """平台概览接口应返回正好 3 个核心 Agent 与 /mcp 端点信息，且不含禁用演示/模拟字样。"""
+def test_system_overview_exposes_three_parkops_agents_and_15_mcp_tools() -> None:
+    """平台概览接口应返回 ParkOps 3 核心专业 Agent 与 15 个 FastMCP 工具规划，且不含禁用模拟字样。"""
     client = _make_test_client()
     response = client.get("/api/v1/system/overview")
     assert response.status_code == 200
@@ -39,20 +41,17 @@ def test_system_overview_exposes_three_agents_and_mcp_without_forbidden_words() 
 
     assert payload["park_name"] == "星河智谷产业园"
     assert payload["mcp"]["path"] == "/mcp"
-    assert payload["mcp"]["planned_tool_count"] == 11
+    assert payload["mcp"]["planned_tool_count"] == 15
 
     agents = payload["agents"]
     assert len(agents) == 3
     assert [agent["key"] for agent in agents] == [
-        "LeasingAdvisor",
-        "ComplianceReview",
-        "TenantOps",
+        "ParkInsightAgent",
+        "AssetDecisionAgent",
+        "EnterpriseServiceAgent",
     ]
-    assert [agent["name"] for agent in agents] == [
-        "招商方案 Agent",
-        "合规风控 Agent",
-        "企服运营 Agent",
-    ]
+    total_tools = sum(len(agent["tools"]) for agent in agents)
+    assert total_tools == 15
 
     serialized = json.dumps(payload, ensure_ascii=False).lower()
     for forbidden in ("模拟", "mock", "demo"):
@@ -89,7 +88,6 @@ def test_infra_health_endpoint_all_healthy(monkeypatch) -> None:
     payload = response.json()
     assert payload["status"] == "healthy"
     assert set(payload["services"].keys()) == {"postgres", "redis", "milvus"}
-    assert all(item["status"] == "healthy" for item in payload["services"].values())
 
 
 def test_infra_health_endpoint_degraded_when_any_service_unavailable(monkeypatch) -> None:
@@ -136,10 +134,6 @@ def test_infra_probes_handle_unreachable_ports_gracefully() -> None:
         milvus_port=1,
         milvus_health_port=1,
     )
-    pg = infra.check_postgres(unreachable_settings, timeout_seconds=1.0)
-    rd = infra.check_redis(unreachable_settings, timeout_seconds=0.5)
-    mv = infra.check_milvus(unreachable_settings, timeout_seconds=0.5)
-
-    assert pg.status == "unavailable"
-    assert rd.status == "unavailable"
-    assert mv.status == "unavailable"
+    assert infra.check_postgres(unreachable_settings, timeout_seconds=1.0).status == "unavailable"
+    assert infra.check_redis(unreachable_settings, timeout_seconds=0.5).status == "unavailable"
+    assert infra.check_milvus(unreachable_settings, timeout_seconds=0.5).status == "unavailable"

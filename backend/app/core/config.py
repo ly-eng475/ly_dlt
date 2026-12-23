@@ -13,7 +13,7 @@ _ROOT_DIR = _BACKEND_DIR.parent
 
 
 class Settings(BaseSettings):
-    """园区智能工作台核心运行配置。"""
+    """园区智营罗盘（ParkOps Agent）核心运行配置。"""
 
     model_config = SettingsConfigDict(
         env_file=(str(_ROOT_DIR / ".env"), str(_BACKEND_DIR / ".env")),
@@ -22,11 +22,12 @@ class Settings(BaseSettings):
     )
 
     # 基础服务信息
-    app_name: str = "星河智谷 · 园区招商与企服智能工作台"
+    app_name: str = "园区智营罗盘 · 产业园区 AI 智慧运营与企业服务协同平台"
     park_name: str = "星河智谷产业园"
     app_env: str = "development"
-    api_version: str = "0.1.0"
+    api_version: str = "1.0.0"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    emergency_hotline: str = "022-88669119（24小时园区消控应急值班）/ 119"
 
     # PostgreSQL 配置
     postgres_host: str = "localhost"
@@ -46,22 +47,28 @@ class Settings(BaseSettings):
     milvus_host: str = "localhost"
     milvus_port: int = 19530
     milvus_health_port: int = 9091
-    milvus_collection: str = "park_policies"
+    milvus_collection: str = "parkops_policy_kb"
 
     # JWT 鉴权配置
     jwt_secret_key: str = "change-this-secret-key-before-production"
     jwt_expire_minutes: int = 720
 
-    # OpenAI 兼容大模型配置（留空自动回退至内置本地引擎）
+    # OpenAI 兼容大模型配置（留空自动启用内置本地推理引擎）
     llm_base_url: str = ""
     llm_api_key: str = ""
     llm_model: str = "deepseek-chat"
 
-    # Embedding 模型配置
+    # BGE-M3 Embedding 接口配置（留空自动启用内置本地双路向量引擎）
     embedding_base_url: str = ""
     embedding_api_key: str = ""
-    embedding_model: str = "text-embedding-v3"
+    embedding_model: str = "BAAI/bge-m3"
     embedding_dim: int = 256
+
+    # BGE-Reranker-Large 精排接口配置（留空自动启用内置交叉特征精排引擎）
+    reranker_base_url: str = ""
+    reranker_api_key: str = ""
+    reranker_model: str = "BAAI/bge-reranker-large"
+    rag_confidence_threshold: float = 0.35
 
     @model_validator(mode="after")
     def _assemble_urls(self) -> "Settings":

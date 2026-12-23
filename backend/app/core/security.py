@@ -1,4 +1,4 @@
-"""PBKDF2 密码哈希、JWT 签发校验与 FastAPI RBAC 权限依赖。"""
+"""PBKDF2 密码哈希、JWT 签发校验与 ParkOps Agent 四角色 RBAC 硬鉴权依赖。"""
 
 from __future__ import annotations
 
@@ -20,10 +20,10 @@ from app.db.models import User
 from app.db.session import get_db
 
 ROLE_LABELS: dict[str, str] = {
-    "leasing_manager": "招商专员",
-    "approval_director": "审批主管",
-    "service_specialist": "企服专员",
-    "admin": "园区管理员",
+    "park_admin": "园区总经理",
+    "leasing_manager": "招商经理",
+    "ops_dispatcher": "物业企服调度员",
+    "tenant_user": "入驻企业租户",
 }
 
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -55,12 +55,13 @@ def _resolve_settings(request: Request) -> Settings:
 
 
 def create_access_token(user: User, settings: Settings) -> str:
-    """签发包含用户身份与 RBAC 角色的 JWT 访问令牌。"""
+    """签发包含用户身份、RBAC 角色与租户绑定 ID 的 JWT 访问令牌。"""
     now = datetime.now(timezone.utc)
     payload: dict[str, Any] = {
         "sub": user.username,
         "uid": user.id,
         "role": user.role,
+        "tenant_id": user.tenant_id,
         "display_name": user.display_name,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(minutes=settings.jwt_expire_minutes)).timestamp()),
@@ -89,7 +90,7 @@ def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
     db: Session = Depends(get_db),
 ) -> User:
-    """从 Bearer Token 解析并返回当前激活的工作人员账号。"""
+    """从 Bearer Token 解析并返回当前激活的账号（服务端硬鉴权）。"""
     if credentials is None or not credentials.credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -112,6 +113,17 @@ def get_current_user(
     return user
 
 
+def get_optional_user(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+    db: Session = Depends(get_db),
+) -> User | None:
+    """允许匿名探测或带令牌解析用户，若带无效令牌仍严格拒绝。"""
+    if credentials is None or not credentials.credentials:
+        return None
+    return get_current_user(request, credentials, db)
+
+
 def require_roles(*allowed_roles: str) -> Callable[..., User]:
     """构建基于角色的权限校验依赖。"""
 
@@ -120,7 +132,7 @@ def require_roles(*allowed_roles: str) -> Callable[..., User]:
             allowed_labels = " / ".join(ROLE_LABELS.get(r, r) for r in allowed_roles)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"当前角色无此操作权限，需要角色：{allowed_labels}",
+                detail=f"当前角色【{ROLE_LABELS.get(current_user.role, current_user.role)}】无此操作权限，需要角色：{allowed_labels}",
             )
         return current_user
 

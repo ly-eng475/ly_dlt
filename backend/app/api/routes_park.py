@@ -1,9 +1,10 @@
-"""楼宇房源、招商线索、在园租户、运营总览与系统设置基础 CRUD 路由。"""
+"""园区智营罗盘（ParkOps Agent）基础业务台账、经营统计、工单与日志查询路由（带 RBAC 硬隔离）。"""
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
@@ -11,183 +12,24 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import Settings, get_settings
-from app.core.security import get_current_user, require_roles
+from app.core.security import get_current_user, get_optional_user, require_roles
 from app.db.models import (
+    AuditLog,
     Building,
+    ChatSession,
     Lead,
+    LeasingFollowupTask,
     PolicyDocument,
+    ServiceTicket,
     SystemSetting,
     Tenant,
-    TenantAlert,
+    ToolCallLog,
     Unit,
     User,
-    WorkOrder,
-    WorkflowRun,
 )
 from app.db.session import get_db
 
-router = APIRouter(prefix="/api/v1", tags=["园区基础业务"])
-
-
-# ==================== Pydantic Schema ====================
-
-
-class BuildingOut(BaseModel):
-    id: int
-    code: str
-    name: str
-    building_type: str
-    total_floors: int
-    standard_floor_height_m: float
-    floor_load_kn: float
-    allowed_industries: list[str]
-    property_fee_per_sqm: float
-    base_rent_floor: float
-    address: str
-    amenities: list[str]
-
-
-class UnitOut(BaseModel):
-    id: int
-    building_id: int
-    building_code: str
-    building_name: str
-    building_type: str
-    unit_code: str
-    floor: int
-    area_sqm: float
-    floor_height_m: float
-    load_kn: float
-    list_rent_per_sqm: float
-    floor_rent_per_sqm: float
-    property_fee_per_sqm: float
-    status: str
-    locked_by_lead_id: int | None
-    tags: list[str]
-
-
-class UnitCreate(BaseModel):
-    building_id: int
-    unit_code: str = Field(min_length=2, max_length=32)
-    floor: int = Field(ge=1)
-    area_sqm: float = Field(gt=0)
-    floor_height_m: float = Field(gt=0)
-    load_kn: float = Field(gt=0)
-    list_rent_per_sqm: float = Field(gt=0)
-    floor_rent_per_sqm: float = Field(gt=0)
-    status: Literal["available", "reserved", "leased"] = "available"
-    tags: list[str] = Field(default_factory=list)
-
-
-class UnitUpdate(BaseModel):
-    list_rent_per_sqm: float | None = Field(default=None, gt=0)
-    floor_rent_per_sqm: float | None = Field(default=None, gt=0)
-    status: Literal["available", "reserved", "leased"] | None = None
-    locked_by_lead_id: int | None = None
-    tags: list[str] | None = None
-
-
-class LeadOut(BaseModel):
-    id: int
-    company_name: str
-    industry: str
-    contact_name: str
-    contact_phone: str
-    required_area_sqm: float
-    budget_per_sqm: float
-    min_floor_height_m: float
-    min_load_kn: float
-    qualifications: list[str]
-    headcount: int
-    expected_move_in_date: date
-    special_requirements: str
-    status: str
-    assigned_user_id: int | None
-
-
-class LeadCreate(BaseModel):
-    company_name: str = Field(min_length=2, max_length=128)
-    industry: str = Field(min_length=1, max_length=64)
-    contact_name: str = Field(min_length=1, max_length=64)
-    contact_phone: str = Field(min_length=4, max_length=32)
-    required_area_sqm: float = Field(gt=0)
-    budget_per_sqm: float = Field(gt=0)
-    min_floor_height_m: float = Field(default=3.5, gt=0)
-    min_load_kn: float = Field(default=3.0, gt=0)
-    qualifications: list[str] = Field(default_factory=list)
-    headcount: int = Field(default=30, ge=1)
-    expected_move_in_date: date
-    special_requirements: str = ""
-
-
-class LeadUpdate(BaseModel):
-    budget_per_sqm: float | None = Field(default=None, gt=0)
-    required_area_sqm: float | None = Field(default=None, gt=0)
-    qualifications: list[str] | None = None
-    special_requirements: str | None = None
-    status: str | None = None
-
-
-class TenantOut(BaseModel):
-    id: int
-    company_name: str
-    industry: str
-    qualifications: list[str]
-    contact_name: str
-    contact_phone: str
-    headcount: int
-    annual_revenue_wan: float
-    unit_id: int
-    unit_code: str
-    building_name: str
-    area_sqm: float
-    lease_start_date: date
-    lease_end_date: date
-    days_until_expiry: int
-    monthly_rent: float
-    property_fee_monthly: float
-    expansion_signal: bool
-    expansion_note: str
-    status: str
-
-
-class TenantCreate(BaseModel):
-    company_name: str = Field(min_length=2, max_length=128)
-    industry: str
-    qualifications: list[str] = Field(default_factory=list)
-    contact_name: str
-    contact_phone: str
-    headcount: int = Field(default=30, ge=1)
-    annual_revenue_wan: float = Field(default=0.0, ge=0)
-    unit_id: int
-    lease_start_date: date
-    lease_end_date: date
-    monthly_rent: float = Field(gt=0)
-    property_fee_monthly: float = Field(ge=0)
-    expansion_signal: bool = False
-    expansion_note: str = ""
-
-
-class TenantUpdate(BaseModel):
-    headcount: int | None = Field(default=None, ge=1)
-    annual_revenue_wan: float | None = Field(default=None, ge=0)
-    lease_end_date: date | None = None
-    expansion_signal: bool | None = None
-    expansion_note: str | None = None
-    status: Literal["onboarding", "active", "renewing", "exited"] | None = None
-
-
-class DashboardSummary(BaseModel):
-    total_units: int
-    available_units: int
-    leased_units: int
-    occupancy_rate: float
-    active_leads: int
-    total_policies: int
-    active_tenants: int
-    pending_approvals: int
-    open_alerts: int
-    open_workorders: int
+router = APIRouter(prefix="/api/v1", tags=["园区经营与业务台账"])
 
 
 class RuntimeSettingsOut(BaseModel):
@@ -202,6 +44,11 @@ class RuntimeSettingsOut(BaseModel):
     embedding_has_api_key: bool
     embedding_model: str
     embedding_dim: int
+    reranker_base_url: str
+    reranker_api_key_masked: str
+    reranker_has_api_key: bool
+    reranker_model: str
+    rag_confidence_threshold: float
 
 
 class RuntimeSettingsUpdate(BaseModel):
@@ -211,9 +58,38 @@ class RuntimeSettingsUpdate(BaseModel):
     embedding_base_url: str | None = None
     embedding_api_key: str | None = None
     embedding_model: str | None = None
+    reranker_base_url: str | None = None
+    reranker_api_key: str | None = None
+    reranker_model: str | None = None
 
 
-# ==================== 辅助函数 ====================
+class LeadCreate(BaseModel):
+    company_name: str = Field(min_length=2, max_length=128)
+    industry: str = Field(min_length=1, max_length=64)
+    contact_name: str = Field(min_length=1, max_length=64)
+    contact_phone: str = Field(min_length=4, max_length=32)
+    required_area_sqm: float = Field(gt=0)
+    budget_per_sqm: float = Field(gt=0)
+    min_floor_height_m: float = Field(default=3.5, gt=0)
+    min_load_kn: float = Field(default=3.0, gt=0)
+    desired_lease_months: int = Field(default=36, ge=12, le=120)
+    qualifications: list[str] = Field(default_factory=list)
+    headcount: int = Field(default=40, ge=1)
+    expected_move_in_date: date
+    special_requirements: str = ""
+
+
+class UnitCreate(BaseModel):
+    building_id: int
+    unit_code: str = Field(min_length=2, max_length=32)
+    floor: int = Field(ge=1)
+    area_sqm: float = Field(gt=0)
+    floor_height_m: float = Field(gt=0)
+    load_kn: float = Field(gt=0)
+    list_rent_per_sqm: float = Field(gt=0)
+    floor_rent_per_sqm: float = Field(gt=0)
+    vacant_days: int = Field(default=0, ge=0)
+    tags: list[str] = Field(default_factory=list)
 
 
 def _mask_secret(secret: str) -> str:
@@ -225,7 +101,7 @@ def _mask_secret(secret: str) -> str:
 
 
 def get_effective_runtime_config(settings: Settings, db: Session) -> dict[str, str]:
-    """合并环境变量与数据库 SystemSetting 覆盖项，得到实时生效的模型接入配置。"""
+    """合并环境变量与数据库 SystemSetting 覆盖项，得到实时生效的 LLM/Embedding/Reranker 参数。"""
     rows = db.scalars(select(SystemSetting)).all()
     overrides = {row.key: row.value for row in rows}
     return {
@@ -235,352 +111,12 @@ def get_effective_runtime_config(settings: Settings, db: Session) -> dict[str, s
         "embedding_base_url": overrides.get("embedding_base_url", settings.embedding_base_url).strip(),
         "embedding_api_key": overrides.get("embedding_api_key", settings.embedding_api_key).strip(),
         "embedding_model": overrides.get("embedding_model", settings.embedding_model).strip()
-        or "text-embedding-v3",
+        or "BAAI/bge-m3",
+        "reranker_base_url": overrides.get("reranker_base_url", settings.reranker_base_url).strip(),
+        "reranker_api_key": overrides.get("reranker_api_key", settings.reranker_api_key).strip(),
+        "reranker_model": overrides.get("reranker_model", settings.reranker_model).strip()
+        or "BAAI/bge-reranker-large",
     }
-
-
-def _serialize_unit(unit: Unit) -> UnitOut:
-    building = unit.building
-    return UnitOut(
-        id=unit.id,
-        building_id=unit.building_id,
-        building_code=building.code,
-        building_name=building.name,
-        building_type=building.building_type,
-        unit_code=unit.unit_code,
-        floor=unit.floor,
-        area_sqm=unit.area_sqm,
-        floor_height_m=unit.floor_height_m,
-        load_kn=unit.load_kn,
-        list_rent_per_sqm=unit.list_rent_per_sqm,
-        floor_rent_per_sqm=unit.floor_rent_per_sqm,
-        property_fee_per_sqm=building.property_fee_per_sqm,
-        status=unit.status,
-        locked_by_lead_id=unit.locked_by_lead_id,
-        tags=unit.tags or [],
-    )
-
-
-def _serialize_lead(lead: Lead) -> LeadOut:
-    return LeadOut(
-        id=lead.id,
-        company_name=lead.company_name,
-        industry=lead.industry,
-        contact_name=lead.contact_name,
-        contact_phone=lead.contact_phone,
-        required_area_sqm=lead.required_area_sqm,
-        budget_per_sqm=lead.budget_per_sqm,
-        min_floor_height_m=lead.min_floor_height_m,
-        min_load_kn=lead.min_load_kn,
-        qualifications=lead.qualifications or [],
-        headcount=lead.headcount,
-        expected_move_in_date=lead.expected_move_in_date,
-        special_requirements=lead.special_requirements,
-        status=lead.status,
-        assigned_user_id=lead.assigned_user_id,
-    )
-
-
-def _serialize_tenant(tenant: Tenant) -> TenantOut:
-    unit = tenant.unit
-    building = unit.building
-    remaining_days = (tenant.lease_end_date - date.today()).days
-    return TenantOut(
-        id=tenant.id,
-        company_name=tenant.company_name,
-        industry=tenant.industry,
-        qualifications=tenant.qualifications or [],
-        contact_name=tenant.contact_name,
-        contact_phone=tenant.contact_phone,
-        headcount=tenant.headcount,
-        annual_revenue_wan=tenant.annual_revenue_wan,
-        unit_id=tenant.unit_id,
-        unit_code=unit.unit_code,
-        building_name=building.name,
-        area_sqm=unit.area_sqm,
-        lease_start_date=tenant.lease_start_date,
-        lease_end_date=tenant.lease_end_date,
-        days_until_expiry=remaining_days,
-        monthly_rent=tenant.monthly_rent,
-        property_fee_monthly=tenant.property_fee_monthly,
-        expansion_signal=tenant.expansion_signal,
-        expansion_note=tenant.expansion_note,
-        status=tenant.status,
-    )
-
-
-# ==================== 仪表盘总览 ====================
-
-
-@router.get("/dashboard/summary", response_model=DashboardSummary, summary="园区运营核心指标总览")
-def get_dashboard_summary(db: Session = Depends(get_db)) -> DashboardSummary:
-    """实时聚合房源出租率、线索数、政策数、待审批卡点、预警与开放工单统计。"""
-    total_units = db.scalar(select(func.count(Unit.id))) or 0
-    available_units = db.scalar(select(func.count(Unit.id)).where(Unit.status == "available")) or 0
-    leased_units = db.scalar(select(func.count(Unit.id)).where(Unit.status == "leased")) or 0
-    occupancy_rate = round((leased_units / total_units) * 100, 1) if total_units else 0.0
-
-    active_leads = (
-        db.scalar(select(func.count(Lead.id)).where(Lead.status != "closed")) or 0
-    )
-    total_policies = (
-        db.scalar(select(func.count(PolicyDocument.id)).where(PolicyDocument.status == "active"))
-        or 0
-    )
-    active_tenants = (
-        db.scalar(select(func.count(Tenant.id)).where(Tenant.status != "exited")) or 0
-    )
-    pending_approvals = (
-        db.scalar(
-            select(func.count(WorkflowRun.id)).where(WorkflowRun.status == "waiting_approval")
-        )
-        or 0
-    )
-    open_alerts = (
-        db.scalar(
-            select(func.count(TenantAlert.id)).where(TenantAlert.status.in_(["open", "in_review"]))
-        )
-        or 0
-    )
-    open_workorders = (
-        db.scalar(select(func.count(WorkOrder.id)).where(WorkOrder.status != "done")) or 0
-    )
-
-    return DashboardSummary(
-        total_units=total_units,
-        available_units=available_units,
-        leased_units=leased_units,
-        occupancy_rate=occupancy_rate,
-        active_leads=active_leads,
-        total_policies=total_policies,
-        active_tenants=active_tenants,
-        pending_approvals=pending_approvals,
-        open_alerts=open_alerts,
-        open_workorders=open_workorders,
-    )
-
-
-# ==================== 楼宇与房源 ====================
-
-
-@router.get("/buildings", response_model=list[BuildingOut], summary="查询园区楼宇列表")
-def list_buildings(db: Session = Depends(get_db)) -> list[BuildingOut]:
-    rows = db.scalars(select(Building).order_by(Building.code.asc())).all()
-    return [
-        BuildingOut(
-            id=b.id,
-            code=b.code,
-            name=b.name,
-            building_type=b.building_type,
-            total_floors=b.total_floors,
-            standard_floor_height_m=b.standard_floor_height_m,
-            floor_load_kn=b.floor_load_kn,
-            allowed_industries=b.allowed_industries or [],
-            property_fee_per_sqm=b.property_fee_per_sqm,
-            base_rent_floor=b.base_rent_floor,
-            address=b.address,
-            amenities=b.amenities or [],
-        )
-        for b in rows
-    ]
-
-
-@router.get("/units", response_model=list[UnitOut], summary="查询房源资产列表")
-def list_units(
-    building_code: str | None = Query(default=None),
-    unit_status: str | None = Query(default=None, alias="status"),
-    db: Session = Depends(get_db),
-) -> list[UnitOut]:
-    stmt = select(Unit).options(selectinload(Unit.building)).order_by(Unit.unit_code.asc())
-    if unit_status:
-        stmt = stmt.where(Unit.status == unit_status)
-    units = db.scalars(stmt).all()
-    if building_code:
-        units = [u for u in units if u.building.code == building_code]
-    return [_serialize_unit(u) for u in units]
-
-
-@router.post(
-    "/units",
-    response_model=UnitOut,
-    status_code=status.HTTP_201_CREATED,
-    summary="新增房源资产",
-)
-def create_unit(
-    payload: UnitCreate,
-    db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "leasing_manager")),
-) -> UnitOut:
-    building = db.get(Building, payload.building_id)
-    if building is None:
-        raise HTTPException(status_code=404, detail="所属楼宇不存在")
-    exists = db.scalar(select(Unit).where(Unit.unit_code == payload.unit_code))
-    if exists is not None:
-        raise HTTPException(status_code=409, detail=f"房源编号 {payload.unit_code} 已存在")
-
-    unit = Unit(**payload.model_dump())
-    db.add(unit)
-    db.commit()
-    db.refresh(unit)
-    unit = db.scalar(select(Unit).options(selectinload(Unit.building)).where(Unit.id == unit.id))
-    assert unit is not None
-    return _serialize_unit(unit)
-
-
-@router.patch("/units/{unit_id}", response_model=UnitOut, summary="更新房源信息与状态")
-def update_unit(
-    unit_id: int,
-    payload: UnitUpdate,
-    db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "leasing_manager", "service_specialist")),
-) -> UnitOut:
-    unit = db.scalar(select(Unit).options(selectinload(Unit.building)).where(Unit.id == unit_id))
-    if unit is None:
-        raise HTTPException(status_code=404, detail="房源不存在")
-    for field, value in payload.model_dump(exclude_unset=True).items():
-        setattr(unit, field, value)
-    db.commit()
-    db.refresh(unit)
-    return _serialize_unit(unit)
-
-
-# ==================== 招商线索 ====================
-
-
-@router.get("/leads", response_model=list[LeadOut], summary="查询招商线索列表")
-def list_leads(
-    lead_status: str | None = Query(default=None, alias="status"),
-    db: Session = Depends(get_db),
-) -> list[LeadOut]:
-    stmt = select(Lead).order_by(Lead.id.desc())
-    if lead_status:
-        stmt = stmt.where(Lead.status == lead_status)
-    return [_serialize_lead(item) for item in db.scalars(stmt).all()]
-
-
-@router.post(
-    "/leads",
-    response_model=LeadOut,
-    status_code=status.HTTP_201_CREATED,
-    summary="录入新招商线索",
-)
-def create_lead(
-    payload: LeadCreate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles("admin", "leasing_manager")),
-) -> LeadOut:
-    lead = Lead(**payload.model_dump(), assigned_user_id=current_user.id, status="new")
-    db.add(lead)
-    db.commit()
-    db.refresh(lead)
-    return _serialize_lead(lead)
-
-
-@router.get("/leads/{lead_id}", response_model=LeadOut, summary="查询单条招商线索详情")
-def get_lead(lead_id: int, db: Session = Depends(get_db)) -> LeadOut:
-    lead = db.get(Lead, lead_id)
-    if lead is None:
-        raise HTTPException(status_code=404, detail="招商线索不存在")
-    return _serialize_lead(lead)
-
-
-@router.patch("/leads/{lead_id}", response_model=LeadOut, summary="更新招商线索信息")
-def update_lead(
-    lead_id: int,
-    payload: LeadUpdate,
-    db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "leasing_manager")),
-) -> LeadOut:
-    lead = db.get(Lead, lead_id)
-    if lead is None:
-        raise HTTPException(status_code=404, detail="招商线索不存在")
-    for field, value in payload.model_dump(exclude_unset=True).items():
-        setattr(lead, field, value)
-    db.commit()
-    db.refresh(lead)
-    return _serialize_lead(lead)
-
-
-# ==================== 在园租户档案 ====================
-
-
-@router.get("/tenants", response_model=list[TenantOut], summary="查询在园租户档案列表")
-def list_tenants(db: Session = Depends(get_db)) -> list[TenantOut]:
-    stmt = (
-        select(Tenant)
-        .options(selectinload(Tenant.unit).selectinload(Unit.building))
-        .order_by(Tenant.lease_end_date.asc())
-    )
-    return [_serialize_tenant(t) for t in db.scalars(stmt).all()]
-
-
-@router.get("/tenants/{tenant_id}", response_model=TenantOut, summary="查询在园租户详情")
-def get_tenant(tenant_id: int, db: Session = Depends(get_db)) -> TenantOut:
-    stmt = (
-        select(Tenant)
-        .options(selectinload(Tenant.unit).selectinload(Unit.building))
-        .where(Tenant.id == tenant_id)
-    )
-    tenant = db.scalar(stmt)
-    if tenant is None:
-        raise HTTPException(status_code=404, detail="在园租户不存在")
-    return _serialize_tenant(tenant)
-
-
-@router.post(
-    "/tenants",
-    response_model=TenantOut,
-    status_code=status.HTTP_201_CREATED,
-    summary="新增在园租户档案",
-)
-def create_tenant(
-    payload: TenantCreate,
-    db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "service_specialist", "leasing_manager")),
-) -> TenantOut:
-    unit = db.get(Unit, payload.unit_id)
-    if unit is None:
-        raise HTTPException(status_code=404, detail="关联房源不存在")
-    exists = db.scalar(select(Tenant).where(Tenant.company_name == payload.company_name))
-    if exists is not None:
-        raise HTTPException(status_code=409, detail="该企业档案已存在")
-    tenant = Tenant(**payload.model_dump(), status="active")
-    unit.status = "leased"
-    db.add(tenant)
-    db.commit()
-    stmt = (
-        select(Tenant)
-        .options(selectinload(Tenant.unit).selectinload(Unit.building))
-        .where(Tenant.id == tenant.id)
-    )
-    loaded = db.scalar(stmt)
-    assert loaded is not None
-    return _serialize_tenant(loaded)
-
-
-@router.patch("/tenants/{tenant_id}", response_model=TenantOut, summary="更新在园租户档案")
-def update_tenant(
-    tenant_id: int,
-    payload: TenantUpdate,
-    db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin", "service_specialist")),
-) -> TenantOut:
-    stmt = (
-        select(Tenant)
-        .options(selectinload(Tenant.unit).selectinload(Unit.building))
-        .where(Tenant.id == tenant_id)
-    )
-    tenant = db.scalar(stmt)
-    if tenant is None:
-        raise HTTPException(status_code=404, detail="在园租户不存在")
-    for field, value in payload.model_dump(exclude_unset=True).items():
-        setattr(tenant, field, value)
-    db.commit()
-    db.refresh(tenant)
-    return _serialize_tenant(tenant)
-
-
-# ==================== 运行时模型与系统设置 ====================
 
 
 def _build_settings_out(settings: Settings, db: Session) -> RuntimeSettingsOut:
@@ -600,30 +136,439 @@ def _build_settings_out(settings: Settings, db: Session) -> RuntimeSettingsOut:
         embedding_has_api_key=bool(effective["embedding_api_key"]),
         embedding_model=effective["embedding_model"],
         embedding_dim=settings.embedding_dim,
+        reranker_base_url=effective["reranker_base_url"],
+        reranker_api_key_masked=_mask_secret(effective["reranker_api_key"]),
+        reranker_has_api_key=bool(effective["reranker_api_key"]),
+        reranker_model=effective["reranker_model"],
+        rag_confidence_threshold=settings.rag_confidence_threshold,
     )
 
 
-@router.get("/settings", response_model=RuntimeSettingsOut, summary="获取大模型与系统运行配置")
+# ==================== 经营分析看板（租户受限隔离） ====================
+
+
+@router.get("/dashboard/summary", summary="园区经营与协同运营总览指标")
+def get_dashboard_summary(
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_user),
+) -> dict[str, Any]:
+    """返回园区整体出租率、空置率、企业分布、待审批 HITL 及工单统计（入驻企业租户硬隔离）。"""
+    if current_user is not None and current_user.role == "tenant_user":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="受限租户角色无权查看园区整体经营 KPI 数据",
+        )
+
+    units = db.scalars(select(Unit).options(selectinload(Unit.building))).all()
+    total_units = len(units)
+    leased_units = [u for u in units if u.status == "leased"]
+    vacant_units = [u for u in units if u.status == "available"]
+    vacant_over_30d = [u for u in vacant_units if u.vacant_days > 30]
+    total_area = sum(u.area_sqm for u in units)
+    leased_area = sum(u.area_sqm for u in leased_units)
+    vacant_area = sum(u.area_sqm for u in vacant_units)
+    occupancy_rate = round((leased_area / total_area) * 100.0, 1) if total_area else 0.0
+    vacancy_rate = round(100.0 - occupancy_rate, 1) if total_area else 0.0
+
+    tenants = db.scalars(select(Tenant)).all()
+    industry_counter = Counter(t.industry for t in tenants)
+    monthly_rent_wan = round(sum(t.monthly_rent for t in tenants) / 10_000.0, 2)
+
+    active_leads = db.scalar(select(func.count(Lead.id))) or 0
+    active_policies = (
+        db.scalar(select(func.count(PolicyDocument.id)).where(PolicyDocument.status == "active"))
+        or 0
+    )
+    open_tickets = (
+        db.scalar(
+            select(func.count(ServiceTicket.id)).where(
+                ServiceTicket.status.notin_(["closed", "cancelled"])
+            )
+        )
+        or 0
+    )
+    pending_hitl = (
+        db.scalar(
+            select(func.count(ChatSession.id)).where(ChatSession.status == "waiting_hitl")
+        )
+        or 0
+    )
+    total_tool_calls = db.scalar(select(func.count(ToolCallLog.id))) or 0
+
+    building_stats: list[dict[str, Any]] = []
+    buildings = db.scalars(select(Building).order_by(Building.code.asc())).all()
+    for b in buildings:
+        b_units = [u for u in units if u.building_id == b.id]
+        b_total_area = sum(u.area_sqm for u in b_units)
+        b_leased_area = sum(u.area_sqm for u in b_units if u.status == "leased")
+        b_vacant = [u for u in b_units if u.status == "available"]
+        building_stats.append(
+            {
+                "code": b.code,
+                "name": b.name,
+                "building_type": b.building_type,
+                "total_units": len(b_units),
+                "vacant_units": len(b_vacant),
+                "vacant_over_30d": sum(1 for u in b_vacant if u.vacant_days > 30),
+                "total_area_sqm": round(b_total_area, 1),
+                "vacant_area_sqm": round(sum(u.area_sqm for u in b_vacant), 1),
+                "occupancy_rate": round((b_leased_area / b_total_area) * 100.0, 1)
+                if b_total_area
+                else 0.0,
+            }
+        )
+
+    return {
+        "total_buildings": len(buildings),
+        "total_units": total_units,
+        "leased_units": len(leased_units),
+        "available_units": len(vacant_units),
+        "vacant_over_30d_units": len(vacant_over_30d),
+        "total_area_sqm": round(total_area, 1),
+        "leased_area_sqm": round(leased_area, 1),
+        "vacant_area_sqm": round(vacant_area, 1),
+        "occupancy_rate": occupancy_rate,
+        "vacancy_rate": vacancy_rate,
+        "monthly_rent_wan": monthly_rent_wan,
+        "active_tenants": len(tenants),
+        "active_leads": active_leads,
+        "active_policies": active_policies,
+        "open_tickets": open_tickets,
+        "pending_hitl": pending_hitl,
+        "total_tool_calls": total_tool_calls,
+        "industry_distribution": [
+            {"industry": k, "count": v} for k, v in industry_counter.most_common()
+        ],
+        "building_stats": building_stats,
+    }
+
+
+# ==================== 楼宇与空间资产 ====================
+
+
+@router.get("/buildings", summary="查询园区楼宇列表")
+def list_buildings(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    rows = db.scalars(select(Building).order_by(Building.code.asc())).all()
+    return [
+        {
+            "id": b.id,
+            "code": b.code,
+            "name": b.name,
+            "building_type": b.building_type,
+            "total_floors": b.total_floors,
+            "standard_floor_height_m": b.standard_floor_height_m,
+            "floor_load_kn": b.floor_load_kn,
+            "allowed_industries": b.allowed_industries or [],
+            "property_fee_per_sqm": b.property_fee_per_sqm,
+            "base_rent_floor": b.base_rent_floor,
+            "address": b.address,
+            "amenities": b.amenities or [],
+        }
+        for b in rows
+    ]
+
+
+@router.get("/units", summary="查询空间单元资产列表")
+def list_units(
+    building_code: str | None = Query(default=None),
+    unit_status: str | None = Query(default=None, alias="status"),
+    min_vacant_days: int | None = Query(default=None),
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_user),
+) -> list[dict[str, Any]]:
+    stmt = select(Unit).options(selectinload(Unit.building)).order_by(Unit.unit_code.asc())
+    if unit_status:
+        stmt = stmt.where(Unit.status == unit_status)
+    units = db.scalars(stmt).all()
+    if building_code:
+        units = [u for u in units if u.building.code == building_code]
+    if min_vacant_days is not None:
+        units = [u for u in units if u.vacant_days >= min_vacant_days]
+    is_tenant = current_user is not None and current_user.role == "tenant_user"
+    return [
+        {
+            "id": u.id,
+            "building_id": u.building_id,
+            "building_code": u.building.code,
+            "building_name": u.building.name,
+            "building_type": u.building.building_type,
+            "unit_code": u.unit_code,
+            "floor": u.floor,
+            "area_sqm": u.area_sqm,
+            "floor_height_m": u.floor_height_m,
+            "load_kn": u.load_kn,
+            "list_rent_per_sqm": u.list_rent_per_sqm,
+            "floor_rent_per_sqm": None if is_tenant else u.floor_rent_per_sqm,
+            "property_fee_per_sqm": u.building.property_fee_per_sqm,
+            "status": u.status,
+            "vacant_days": u.vacant_days,
+            "tags": u.tags or [],
+        }
+        for u in units
+    ]
+
+
+@router.post("/units", status_code=status.HTTP_201_CREATED, summary="新增空间单元")
+def create_unit(
+    payload: UnitCreate,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("park_admin", "leasing_manager")),
+) -> dict[str, Any]:
+    building = db.get(Building, payload.building_id)
+    if building is None:
+        raise HTTPException(status_code=404, detail="所属楼宇不存在")
+    if db.scalar(select(Unit).where(Unit.unit_code == payload.unit_code)) is not None:
+        raise HTTPException(status_code=409, detail=f"空间编号 {payload.unit_code} 已存在")
+    unit = Unit(**payload.model_dump(), status="available")
+    db.add(unit)
+    db.commit()
+    db.refresh(unit)
+    return {"id": unit.id, "unit_code": unit.unit_code, "status": unit.status}
+
+
+# ==================== 招商线索与跟进任务（租户禁止访问） ====================
+
+
+@router.get("/leads", summary="查询企业招商需求线索列表")
+def list_leads(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("park_admin", "leasing_manager", "ops_dispatcher")),
+) -> list[dict[str, Any]]:
+    rows = db.scalars(select(Lead).order_by(Lead.id.asc())).all()
+    return [
+        {
+            "id": ld.id,
+            "company_name": ld.company_name,
+            "industry": ld.industry,
+            "contact_name": ld.contact_name,
+            "contact_phone": ld.contact_phone,
+            "required_area_sqm": ld.required_area_sqm,
+            "budget_per_sqm": ld.budget_per_sqm,
+            "min_floor_height_m": ld.min_floor_height_m,
+            "min_load_kn": ld.min_load_kn,
+            "desired_lease_months": ld.desired_lease_months,
+            "qualifications": ld.qualifications or [],
+            "headcount": ld.headcount,
+            "expected_move_in_date": str(ld.expected_move_in_date),
+            "special_requirements": ld.special_requirements,
+            "status": ld.status,
+        }
+        for ld in rows
+    ]
+
+
+@router.post("/leads", status_code=status.HTTP_201_CREATED, summary="录入新企业招商需求")
+def create_lead(
+    payload: LeadCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles("park_admin", "leasing_manager")),
+) -> dict[str, Any]:
+    lead = Lead(**payload.model_dump(), assigned_user_id=current_user.id, status="new")
+    db.add(lead)
+    db.commit()
+    db.refresh(lead)
+    return {"id": lead.id, "company_name": lead.company_name, "status": lead.status}
+
+
+@router.get("/leasing-tasks", summary="查询已确认写入的招商跟进任务列表")
+def list_leasing_tasks(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("park_admin", "leasing_manager", "ops_dispatcher")),
+) -> list[dict[str, Any]]:
+    rows = db.scalars(select(LeasingFollowupTask).order_by(LeasingFollowupTask.id.desc())).all()
+    return [
+        {
+            "id": t.id,
+            "task_no": t.task_no,
+            "lead_id": t.lead_id,
+            "company_name": t.company_name,
+            "unit_code": t.unit_code,
+            "followup_time": t.followup_time,
+            "assignee_name": t.assignee_name,
+            "proposed_rent_per_sqm": t.proposed_rent_per_sqm,
+            "lease_months": t.lease_months,
+            "free_months": t.free_months,
+            "notes": t.notes,
+            "status": t.status,
+            "created_by": t.created_by,
+            "created_at": t.created_at.isoformat() if t.created_at else "",
+        }
+        for t in rows
+    ]
+
+
+# ==================== 在园企业档案（租户仅可见本企业） ====================
+
+
+@router.get("/tenants", summary="查询在园企业档案列表（租户角色仅返回本企业）")
+def list_tenants(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    stmt = (
+        select(Tenant)
+        .options(selectinload(Tenant.unit).selectinload(Unit.building))
+        .order_by(Tenant.id.asc())
+    )
+    if current_user.role == "tenant_user":
+        stmt = stmt.where(Tenant.id == current_user.tenant_id)
+    tenants = db.scalars(stmt).all()
+    return [
+        {
+            "id": t.id,
+            "company_name": t.company_name,
+            "industry": t.industry,
+            "qualifications": t.qualifications or [],
+            "enterprise_tier": t.enterprise_tier,
+            "contact_name": t.contact_name,
+            "contact_phone": t.contact_phone,
+            "headcount": t.headcount,
+            "annual_revenue_wan": t.annual_revenue_wan,
+            "tax_contribution_wan": t.tax_contribution_wan,
+            "unit_id": t.unit_id,
+            "unit_code": t.unit.unit_code,
+            "building_name": t.unit.building.name,
+            "area_sqm": t.unit.area_sqm,
+            "lease_start_date": str(t.lease_start_date),
+            "lease_end_date": str(t.lease_end_date),
+            "days_until_expiry": (t.lease_end_date - date.today()).days,
+            "monthly_rent": t.monthly_rent,
+            "property_fee_monthly": t.property_fee_monthly,
+            "property_service_scope": t.property_service_scope or [],
+            "property_service_excluded": t.property_service_excluded or [],
+            "expansion_signal": t.expansion_signal,
+            "expansion_note": t.expansion_note,
+            "status": t.status,
+        }
+        for t in tenants
+    ]
+
+
+# ==================== 统一企业服务工单中心（租户仅可见本企业工单） ====================
+
+
+@router.get("/tickets", summary="查询统一企业服务工单中心（按 ticket_type / status 筛选）")
+def list_service_tickets(
+    ticket_type: str | None = Query(default=None),
+    ticket_status: str | None = Query(default=None, alias="status"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    stmt = select(ServiceTicket).order_by(ServiceTicket.id.desc())
+    if current_user.role == "tenant_user":
+        stmt = stmt.where(ServiceTicket.enterprise_id == current_user.tenant_id)
+    if ticket_type:
+        stmt = stmt.where(ServiceTicket.ticket_type == ticket_type)
+    if ticket_status:
+        stmt = stmt.where(ServiceTicket.status == ticket_status)
+    rows = db.scalars(stmt).all()
+    return [
+        {
+            "id": tk.id,
+            "ticket_no": tk.ticket_no,
+            "ticket_type": tk.ticket_type,
+            "enterprise_id": tk.enterprise_id,
+            "company_name": tk.company_name,
+            "unit_code": tk.unit_code,
+            "category": tk.category,
+            "title": tk.title,
+            "description": tk.description,
+            "priority": tk.priority,
+            "status": tk.status,
+            "assignee_name": tk.assignee_name,
+            "assignee_group": tk.assignee_group,
+            "sla_hours": tk.sla_hours,
+            "due_at": tk.due_at.isoformat() if tk.due_at else "",
+            "verified_in_scope": tk.verified_in_scope,
+            "verification_note": tk.verification_note,
+            "resolution_summary": tk.resolution_summary,
+            "created_by": tk.created_by,
+            "assigned_by": tk.assigned_by,
+            "closed_by": tk.closed_by,
+            "created_at": tk.created_at.isoformat() if tk.created_at else "",
+        }
+        for tk in rows
+    ]
+
+
+# ==================== 工具调用日志与审计账本 ====================
+
+
+@router.get("/tool-logs", summary="查询 PostgreSQL 持久化 MCP 工具调用日志")
+def list_tool_call_logs(
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("park_admin", "leasing_manager", "ops_dispatcher")),
+) -> list[dict[str, Any]]:
+    rows = db.scalars(select(ToolCallLog).order_by(ToolCallLog.id.desc()).limit(limit)).all()
+    return [
+        {
+            "id": r.id,
+            "thread_id": r.thread_id,
+            "agent_name": r.agent_name,
+            "tool_name": r.tool_name,
+            "risk_level": r.risk_level,
+            "operator_username": r.operator_username,
+            "operator_role": r.operator_role,
+            "arguments_json": r.arguments_json or {},
+            "result_summary": r.result_summary,
+            "status": r.status,
+            "latency_ms": r.latency_ms,
+            "created_at": r.created_at.isoformat() if r.created_at else "",
+        }
+        for r in rows
+    ]
+
+
+@router.get("/audit-logs", summary="查询人工审批、写操作与应急红线审计账本")
+def list_audit_logs(
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_roles("park_admin", "leasing_manager", "ops_dispatcher")),
+) -> list[dict[str, Any]]:
+    rows = db.scalars(select(AuditLog).order_by(AuditLog.id.desc()).limit(limit)).all()
+    return [
+        {
+            "id": r.id,
+            "thread_id": r.thread_id,
+            "action_type": r.action_type,
+            "risk_level": r.risk_level,
+            "tool_name": r.tool_name,
+            "operator_username": r.operator_username,
+            "approver_username": r.approver_username,
+            "decision": r.decision,
+            "reason": r.reason,
+            "idempotency_key": r.idempotency_key,
+            "target_ref": r.target_ref,
+            "arguments_snapshot": r.arguments_snapshot or {},
+            "execution_status": r.execution_status,
+            "created_at": r.created_at.isoformat() if r.created_at else "",
+        }
+        for r in rows
+    ]
+
+
+# ==================== 系统模型配置 ====================
+
+
+@router.get("/settings", response_model=RuntimeSettingsOut, summary="获取大模型/Embedding/Reranker 运行配置")
 def get_runtime_settings(
     request: Request,
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> RuntimeSettingsOut:
-    """返回当前生效的大模型与 Embedding 配置（密钥脱敏展示）。"""
     settings = getattr(request.app.state, "settings", None) or get_settings()
     return _build_settings_out(settings, db)
 
 
-@router.put("/settings", response_model=RuntimeSettingsOut, summary="更新大模型与系统运行配置")
+@router.put("/settings", response_model=RuntimeSettingsOut, summary="更新大模型/Embedding/Reranker 运行配置")
 def update_runtime_settings(
     payload: RuntimeSettingsUpdate,
     request: Request,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles("admin")),
+    _: User = Depends(require_roles("park_admin")),
 ) -> RuntimeSettingsOut:
-    """园区管理员在线更新 OpenAI 兼容 LLM 与 Embedding 接入参数。"""
-    updates = payload.model_dump(exclude_unset=True)
-    for key, value in updates.items():
+    for key, value in payload.model_dump(exclude_unset=True).items():
         if value is None:
             continue
         existing = db.get(SystemSetting, key)
