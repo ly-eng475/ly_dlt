@@ -66,6 +66,7 @@ class ParkOpsState(TypedDict, total=False):
     user_display_name: str
     user_role: str
     user_tenant_id: int | None
+    conversation_history: list[dict[str, str]]
     session_context: dict[str, Any]
     is_emergency: bool
     emergency_keyword: str
@@ -188,15 +189,19 @@ def _parse_intent_and_agents(message: str, session_ctx: dict[str, Any]) -> tuple
         if any(k in text for k in ("分布", "行业", "企业数", "结构")):
             intent["need_distribution"] = True
 
-    # 2. 判定是否需要 AssetDecisionAgent（招商匹配）
+    # 2. 判定是否需要 AssetDecisionAgent（招商匹配与多轮追问续算）
     asset_kws = ("筛房", "找房", "空置房", "空房", "空置空间", "空间匹配", "配企业", "匹配", "算租金", "租金测算", "租赁方案", "招商线索", "跟进任务", "回访任务", "适合科技企业")
-    if any(k in text for k in asset_kws):
+    followup_lease_ask = bool(
+        session_ctx.get("last_unit_code")
+        and (intent.get("lease_months") or any(k in text for k in ("这套", "刚才", "那套", "免租", "重新算")))
+    )
+    if any(k in text for k in asset_kws) or followup_lease_ask:
         agents.append("AssetDecisionAgent")
         if any(k in text for k in ("空置", "空房", "空间")):
             intent["need_vacant_spaces"] = True
         if any(k in text for k in ("筛房", "匹配", "找房", "配企业", "星云科技")):
             intent["need_match"] = True
-        if any(k in text for k in ("租金", "测算", "方案", "3年", "三年")):
+        if any(k in text for k in ("租金", "测算", "方案", "3年", "三年")) or followup_lease_ask:
             intent["need_lease_plan"] = True
         if any(k in text for k in ("跟进任务", "回访任务", "建跟进", "建回访", "明天回访", "创建招商任务")):
             intent["write_action"] = "create_leasing_followup_task"
@@ -305,6 +310,7 @@ def build_parkops_graph(checkpointer: Any, rt: ParkOpsRuntime) -> Any:
             user_message=state["user_message"],
             user_role=state["user_role"],
             session_ctx=session_ctx,
+            conversation_history=state.get("conversation_history") or [],
         )
         if llm_routed is not None:
             llm_agents, llm_intent, route_engine = llm_routed
@@ -644,6 +650,7 @@ def build_parkops_graph(checkpointer: Any, rt: ParkOpsRuntime) -> Any:
                     outputs=state["agent_outputs"],
                     pending_write=None,
                     db=db,
+                    conversation_history=state.get("conversation_history") or [],
                 )
             rt.event_bus.emit(
                 thread_id,
@@ -724,6 +731,7 @@ def build_parkops_graph(checkpointer: Any, rt: ParkOpsRuntime) -> Any:
                 outputs=state["agent_outputs"],
                 pending_write=pending_write_enriched,
                 db=db,
+                conversation_history=state.get("conversation_history") or [],
             )
 
         required_approver_role = (

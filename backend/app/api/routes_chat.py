@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import queue
+import threading
 import uuid
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Any, Literal
 
@@ -192,6 +197,10 @@ def send_chat_message(
     db.commit()
     db.refresh(chat)
 
+    prior_history = [
+        {"role": str(m.get("role", "user")), "content": str(m.get("content", ""))}
+        for m in (chat.messages or [])[:-1][-6:]
+    ]
     graph = request.app.state.parkops_graph
     event_bus: WorkflowEventBus = request.app.state.event_bus
     config = {"configurable": {"thread_id": thread_id}}
@@ -204,12 +213,159 @@ def send_chat_message(
             "user_display_name": current_user.display_name,
             "user_role": current_user.role,
             "user_tenant_id": current_user.tenant_id,
+            "conversation_history": prior_history,
         },
         config=config,
     )
 
     chat = _sync_chat_from_graph(db, chat, graph, event_bus, append_assistant_reply=True)
     return _serialize_session(chat)
+
+
+@router.post(
+    "/chat/send/stream",
+    summary="SSE 实时流式发送对话指令（边执行边推送轨迹、五步状态与答复增量）",
+)
+async def send_chat_message_stream(
+    payload: SendChatRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> StreamingResponse:
+    """流式驱动五步 LangGraph 流水线，消除长思考模型的白屏等待感。"""
+    settings = getattr(request.app.state, "settings", None) or get_settings()
+    redis_client = getattr(getattr(request.app.state, "tool_context", None), "redis_client", None)
+    enforce_rate_limit(
+        redis_client,
+        bucket_key=f"chat:{current_user.username}",
+        limit=settings.rate_limit_chat_per_min,
+        window_seconds=60,
+        error_detail="对话请求过于频繁，请稍后再试",
+    )
+    thread_id = (payload.thread_id or "").strip() or f"ops-{uuid.uuid4().hex[:8]}"
+    chat = db.scalar(select(ChatSession).where(ChatSession.thread_id == thread_id))
+    if chat is None:
+        chat = ChatSession(
+            thread_id=thread_id,
+            user_id=current_user.id,
+            username=current_user.username,
+            user_role=current_user.role,
+            title=payload.message.strip()[:36],
+            messages=[],
+            active_agents=[],
+            pipeline_stage="step1_supervisor",
+            status="running",
+            trace_events=[],
+        )
+        db.add(chat)
+    else:
+        if chat.status == "waiting_hitl":
+            raise HTTPException(
+                status_code=400,
+                detail="当前会话存在待人工确认/审批的写操作，请先完成确认、修改或取消",
+            )
+        if current_user.role == "tenant_user" and chat.username != current_user.username:
+            raise HTTPException(status_code=403, detail="无权访问其他用户的协同会话")
+        chat.status = "running"
+
+    prior_history = [
+        {"role": str(m.get("role", "user")), "content": str(m.get("content", ""))}
+        for m in (chat.messages or [])[-6:]
+    ]
+    msgs = list(chat.messages or [])
+    msgs.append(
+        {
+            "id": uuid.uuid4().hex[:10],
+            "role": "user",
+            "content": payload.message.strip(),
+            "sender_name": current_user.display_name,
+            "sender_role": current_user.role,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+    chat.messages = msgs
+    db.commit()
+    db.refresh(chat)
+
+    graph = request.app.state.parkops_graph
+    event_bus: WorkflowEventBus = request.app.state.event_bus
+    session_factory = request.app.state.session_factory
+    user_snapshot = {
+        "user_id": current_user.id,
+        "username": current_user.username,
+        "user_display_name": current_user.display_name,
+        "user_role": current_user.role,
+        "user_tenant_id": current_user.tenant_id,
+    }
+    clean_message = payload.message.strip()
+
+    async def event_generator() -> AsyncIterator[str]:
+        sub_q = event_bus.subscribe_local(thread_id)
+        done_flag = threading.Event()
+        worker_error: list[str] = []
+
+        def _run_graph() -> None:
+            try:
+                graph.invoke(
+                    {
+                        "thread_id": thread_id,
+                        "user_message": clean_message,
+                        "conversation_history": prior_history,
+                        **user_snapshot,
+                    },
+                    config={"configurable": {"thread_id": thread_id}},
+                )
+            except Exception as exc:
+                worker_error.append(str(exc))
+            finally:
+                done_flag.set()
+
+        yield f"event: session_init\ndata: {json.dumps({'thread_id': thread_id, 'pipeline_stage': 'step1_supervisor'}, ensure_ascii=False)}\n\n"
+
+        worker = threading.Thread(target=_run_graph, daemon=True)
+        worker.start()
+
+        try:
+            while not done_flag.is_set() or not sub_q.empty():
+                try:
+                    ev = sub_q.get_nowait()
+                    yield f"event: trace\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                except queue.Empty:
+                    await asyncio.sleep(0.06)
+        finally:
+            event_bus.unsubscribe_local(thread_id, sub_q)
+
+        if worker_error:
+            yield f"event: error\ndata: {json.dumps({'detail': worker_error[0]}, ensure_ascii=False)}\n\n"
+            return
+
+        with session_factory() as sync_db:
+            sync_chat = sync_db.scalar(select(ChatSession).where(ChatSession.thread_id == thread_id))
+            if sync_chat is None:
+                yield f"event: error\ndata: {json.dumps({'detail': '会话持久化异常'}, ensure_ascii=False)}\n\n"
+                return
+            sync_chat = _sync_chat_from_graph(sync_db, sync_chat, graph, event_bus, append_assistant_reply=True)
+            serialized = _serialize_session(sync_chat)
+
+        # 将最终答复平滑分块流式吐给前端渲染，增强响应观感
+        reply_text = (
+            serialized["messages"][-1]["content"]
+            if serialized["messages"] and serialized["messages"][-1]["role"] == "assistant"
+            else ""
+        )
+        chunk_size = 48
+        for i in range(0, len(reply_text), chunk_size):
+            piece = reply_text[i : i + chunk_size]
+            yield f"event: delta\ndata: {json.dumps({'text': piece}, ensure_ascii=False)}\n\n"
+            await asyncio.sleep(0.01)
+
+        yield f"event: done\ndata: {json.dumps(serialized, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/chat/sessions", summary="查询多轮协同会话列表（含角色隔离）")

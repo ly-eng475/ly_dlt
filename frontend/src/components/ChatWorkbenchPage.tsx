@@ -17,7 +17,7 @@ import {
   decideHitlApproval,
   fetchChatSession,
   fetchChatSessions,
-  sendChatMessage,
+  sendChatMessageStream,
 } from '../api/client';
 import type { ChatSession, UserInfo } from '../types/domain';
 
@@ -132,6 +132,7 @@ export function ChatWorkbenchPage({
   const [editMode, setEditMode] = useState(false);
   const [draftFields, setDraftFields] = useState<Record<string, string>>({});
   const [decisionComment, setDecisionComment] = useState('');
+  const [streamingText, setStreamingText] = useState('');
 
   async function loadSessions(preferredThreadId?: string | null) {
     try {
@@ -198,17 +199,96 @@ export function ChatWorkbenchPage({
     if (!text || sending) return;
     setErrorMsg(null);
     setSending(true);
+    setStreamingText('');
+    if (!promptOverride) setInputText('');
+
+    const targetThreadId =
+      startFresh || !activeSession || activeSession.status === 'waiting_hitl'
+        ? undefined
+        : activeSession.thread_id;
+
+    // 乐观渲染用户消息与运行中状态，实现零等待即时反馈
+    const optimisticUserMsg = {
+      id: `local-${Date.now()}`,
+      role: 'user' as const,
+      content: text,
+      sender_name: currentUser?.display_name ?? '当前用户',
+      sender_role: currentUser?.role,
+      timestamp: new Date().toISOString(),
+    };
+    setActiveSession((prev) =>
+      targetThreadId && prev && prev.thread_id === targetThreadId
+        ? {
+            ...prev,
+            status: 'running',
+            pipeline_stage: 'step1_supervisor',
+            messages: [...prev.messages, optimisticUserMsg],
+          }
+        : {
+            id: 0,
+            thread_id: targetThreadId ?? 'streaming…',
+            username: currentUser?.username ?? '',
+            user_role: currentUser?.role ?? '',
+            user_role_label: currentUser?.role_label ?? '',
+            title: text.slice(0, 36),
+            messages: [optimisticUserMsg],
+            active_agents: [],
+            pipeline_stage: 'step1_supervisor',
+            status: 'running',
+            pending_hitl: {},
+            pending_risk_level: null,
+            required_approver_role: null,
+            required_approver_role_label: '',
+            trace_events: [],
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+    );
+
     try {
-      const targetThreadId =
-        startFresh || !activeSession || activeSession.status === 'waiting_hitl'
-          ? undefined
-          : activeSession.thread_id;
-      const updated = await sendChatMessage({ message: text, thread_id: targetThreadId });
+      const updated = await sendChatMessageStream(
+        { message: text, thread_id: targetThreadId },
+        {
+          onInit: (info) => {
+            setActiveSession((prev) =>
+              prev ? { ...prev, thread_id: info.thread_id, pipeline_stage: info.pipeline_stage } : prev,
+            );
+          },
+          onTrace: (ev) => {
+            setActiveSession((prev) => {
+              if (!prev) return prev;
+              let nextStage = prev.pipeline_stage;
+              let nextAgents = prev.active_agents;
+              if (ev.event_type === 'supervisor_route') {
+                nextStage = 'step2_agents';
+                const ags = (ev.payload?.active_agents as string[] | undefined) ?? nextAgents;
+                nextAgents = ags;
+              } else if (ev.event_type === 'security_gate_passed' || ev.event_type === 'security_gate_blocked') {
+                nextStage = 'step3_security_gate';
+              } else if (ev.event_type === 'hitl_interrupt') {
+                nextStage = 'step4_hitl';
+              } else if (ev.event_type === 'emergency_redline') {
+                nextStage = 'emergency_bypass';
+              }
+              return {
+                ...prev,
+                pipeline_stage: nextStage,
+                active_agents: nextAgents,
+                trace_events: [...prev.trace_events, ev],
+              };
+            });
+          },
+          onDelta: (piece) => {
+            setStreamingText((prev) => prev + piece);
+          },
+        },
+      );
+      setStreamingText('');
       setActiveSession(updated);
-      if (!promptOverride) setInputText('');
       await loadSessions(updated.thread_id);
       onDataChanged?.();
     } catch (err) {
+      setStreamingText('');
       setErrorMsg(err instanceof Error ? err.message : '发送指令失败');
     } finally {
       setSending(false);
@@ -498,6 +578,21 @@ export function ChatWorkbenchPage({
                   </div>
                 </div>
               ))
+            )}
+
+            {/* 流式生成中的实时助手气泡 */}
+            {sending && (
+              <div className="flex justify-start">
+                <div className="max-w-[90%] rounded-2xl border border-indigo-200 bg-indigo-50/40 px-4 py-3 text-xs leading-relaxed text-slate-800">
+                  <div className="mb-1 flex items-center gap-2 text-[10px] font-medium text-indigo-600">
+                    <Sparkles className="h-3 w-3 animate-pulse" />
+                    <span>ParkOps Supervisor 实时协同流式输出中…</span>
+                  </div>
+                  <div className="whitespace-pre-wrap break-words">
+                    {streamingText || '正在按需唤醒专业 Agent、调用 FastMCP 工具并执行安检校验…'}
+                  </div>
+                </div>
+              </div>
             )}
 
             {/* 第 4 步 HITL 存盘审批卡片 */}

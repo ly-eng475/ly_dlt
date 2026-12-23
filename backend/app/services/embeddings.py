@@ -246,22 +246,38 @@ class RerankerService:
 
         if base_url and api_key:
             try:
+                docs_payload = [str(c.get("parent_content") or c.get("snippet") or "") for c in candidates]
+                is_dashscope = "dashscope" in base_url.lower() or "aliyuncs.com" in base_url.lower()
+                req_body = (
+                    {
+                        "model": model,
+                        "input": {"query": query, "documents": docs_payload},
+                        "parameters": {"top_n": len(candidates), "return_documents": False},
+                    }
+                    if is_dashscope
+                    else {
+                        "model": model,
+                        "query": query,
+                        "documents": docs_payload,
+                        "top_n": len(candidates),
+                    }
+                )
                 resp = httpx.post(
                     base_url,
                     headers={
                         "Authorization": f"Bearer {api_key}",
                         "Content-Type": "application/json",
                     },
-                    json={
-                        "model": model,
-                        "query": query,
-                        "documents": [str(c.get("parent_content") or c.get("snippet") or "") for c in candidates],
-                        "top_n": len(candidates),
-                    },
+                    json=req_body,
                     timeout=12.0,
                 )
                 if resp.status_code == 200:
-                    data = resp.json().get("results") or []
+                    resp_json = resp.json()
+                    data = (
+                        (resp_json.get("output") or {}).get("results")
+                        if is_dashscope and isinstance(resp_json.get("output"), dict)
+                        else resp_json.get("results")
+                    ) or []
                     score_map = {int(item["index"]): float(item["relevance_score"]) for item in data}
                     for idx, cand in enumerate(candidates):
                         cand["rerank_score"] = round(score_map.get(idx, float(cand.get("hybrid_score", 0.0))), 4)
@@ -348,15 +364,28 @@ class RerankerService:
             }
         started = time.perf_counter()
         try:
-            resp = httpx.post(
-                base_url,
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={
+            is_dashscope = "dashscope" in base_url.lower() or "aliyuncs.com" in base_url.lower()
+            req_body = (
+                {
+                    "model": model,
+                    "input": {
+                        "query": "高新技术企业租金补贴",
+                        "documents": ["高新技术企业可享受最高 25% 租金补贴"],
+                    },
+                    "parameters": {"top_n": 1, "return_documents": False},
+                }
+                if is_dashscope
+                else {
                     "model": model,
                     "query": "高新技术企业租金补贴",
                     "documents": ["高新技术企业可享受最高 25% 租金补贴"],
                     "top_n": 1,
-                },
+                }
+            )
+            resp = httpx.post(
+                base_url,
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json=req_body,
                 timeout=12.0,
             )
             elapsed = round((time.perf_counter() - started) * 1000.0, 2)

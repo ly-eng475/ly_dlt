@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import queue
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
+from threading import Lock
 from typing import Any
 
 import redis
@@ -34,6 +36,8 @@ class WorkflowEventBus:
         self.enable_redis = enable_redis and bool(redis_url)
         self._sync_redis: redis.Redis | None = None
         self._local_session_cache: dict[str, dict[str, Any]] = {}
+        self._sub_lock = Lock()
+        self._local_subscribers: dict[str, list[queue.Queue[dict[str, Any]]]] = {}
         if self.enable_redis and redis_url:
             try:
                 self._sync_redis = redis.Redis.from_url(
@@ -77,6 +81,21 @@ class WorkflowEventBus:
                 pass
         return dict(self._local_session_cache.get(thread_id, {}))
 
+    def subscribe_local(self, thread_id: str) -> queue.Queue[dict[str, Any]]:
+        """注册进程内实时轨迹订阅队列（供 POST /chat/send/stream 流式推送使用）。"""
+        q: queue.Queue[dict[str, Any]] = queue.Queue()
+        with self._sub_lock:
+            self._local_subscribers.setdefault(thread_id, []).append(q)
+        return q
+
+    def unsubscribe_local(self, thread_id: str, q: queue.Queue[dict[str, Any]]) -> None:
+        with self._sub_lock:
+            subs = self._local_subscribers.get(thread_id)
+            if subs and q in subs:
+                subs.remove(q)
+            if subs is not None and not subs:
+                self._local_subscribers.pop(thread_id, None)
+
     def emit(
         self,
         thread_id: str,
@@ -102,6 +121,13 @@ class WorkflowEventBus:
                 history.append(event)
                 chat.trace_events = history[-120:]
                 db.commit()
+
+        with self._sub_lock:
+            for q in list(self._local_subscribers.get(thread_id, [])):
+                try:
+                    q.put_nowait(event)
+                except Exception:
+                    pass
 
         if self._sync_redis is not None:
             try:

@@ -108,8 +108,9 @@ class ParkLLMClient:
         user_message: str,
         user_role: str,
         session_ctx: dict[str, Any],
+        conversation_history: list[dict[str, str]] | None = None,
     ) -> tuple[list[str], dict[str, Any], str] | None:
-        """优先调用外部大模型完成 Supervisor 意图路由与参数槽位抽取。
+        """优先调用外部大模型完成 Supervisor 意图路由与参数槽位抽取（融合最近多轮对话历史）。
 
         返回 (agents, intent_dict, engine_label)；未配置外部 Key 或异常时返回 None 交由规则引擎兜底。
         """
@@ -119,7 +120,7 @@ class ParkLLMClient:
 
         system_prompt = (
             "你是「园区智营罗盘（ParkOps Agent）」的 Supervisor 调度路由器。"
-            "请根据用户问题与历史会话上下文，输出严格合法的 JSON 对象（不要输出任何额外说明），字段规范如下：\n"
+            "请根据用户问题、最近多轮对话历史与结构化会话上下文，输出严格合法的 JSON 对象（不要输出任何额外说明），字段规范如下：\n"
             "{\n"
             '  "active_agents": ["ParkInsightAgent" | "AssetDecisionAgent" | "EnterpriseServiceAgent"],\n'
             '  "need_kpis": bool, "need_occupancy": bool, "need_distribution": bool,\n'
@@ -133,11 +134,18 @@ class ParkLLMClient:
             "}\n"
             "路由原则：\n"
             "1. 按需最小唤醒：经营KPI/出租率/行业分布 -> ParkInsightAgent；筛房/空置房/匹配/算租金/招商回访任务 -> AssetDecisionAgent；政策咨询/企业档案/报修/工单查询/派单/关单 -> EnterpriseServiceAgent。\n"
-            "2. 只有当用户明确要求创建招商任务、报修/提交工单、派单或关单时才设置 write_action，纯查询绝不设置 write_action。"
+            "2. 只有当用户明确要求创建招商任务、报修/提交工单、派单或关单时才设置 write_action，纯查询绝不设置 write_action。\n"
+            "3. 如用户使用“刚才那套/签5年呢/改派给李师傅”等指代追问，请结合历史对话与上下文补全槽位。"
         )
+        recent_turns = [
+            f"{m.get('role', 'user')}: {str(m.get('content', ''))[:240]}"
+            for m in (conversation_history or [])[-6:]
+        ]
+        history_block = "\n".join(recent_turns) if recent_turns else "（首轮对话）"
         user_prompt = (
             f"当前角色：{user_role}\n"
-            f"历史会话上下文：{json.dumps(session_ctx, ensure_ascii=False)}\n"
+            f"结构化上下文：{json.dumps(session_ctx, ensure_ascii=False)}\n"
+            f"最近多轮对话历史：\n{history_block}\n"
             f"用户本轮指令：{user_message}"
         )
         raw, err = self._call_external(system_prompt, user_prompt, max_tokens=2048, temperature=0.0)
@@ -349,6 +357,7 @@ class ParkLLMClient:
         outputs: dict[str, Any],
         pending_write: dict[str, Any] | None = None,
         db: Session | None = None,
+        conversation_history: list[dict[str, str]] | None = None,
     ) -> str:
         """将 3 个专业 Agent 的真实 MCP 返回结果汇总为结构化中文答复（外部大模型优先，本地模板自动兜底）。"""
         _ = db  # 保持调用签名兼容；配置统一来自 .env
@@ -358,6 +367,12 @@ class ParkLLMClient:
             self.last_reply_engine = "内置本地引擎"
             return deterministic
 
+        recent_turns = [
+            f"{m.get('role', 'user')}: {str(m.get('content', ''))[:160]}"
+            for m in (conversation_history or [])[-4:]
+        ]
+        history_hint = ("\n最近对话背景：\n" + "\n".join(recent_turns)) if recent_turns else ""
+
         system_prompt = (
             "你是「园区智营罗盘（ParkOps Agent）」的首席运营顾问。"
             "下方已为业务人员整理好了各专业 Agent 的真实工具明细数据，请勿重复罗列全部原始明细，"
@@ -365,7 +380,7 @@ class ParkLLMClient:
             "红线约束：严禁编造或修改任何数字、单元号、工单号或政策编号；如提示无权调用或证据不足，仅说明合规处理建议。"
         )
         user_prompt = (
-            f"用户问题：{user_message}\n"
+            f"用户问题：{user_message}{history_hint}\n"
             f"已唤醒 Agent：{', '.join(active_agents)}\n"
             f"已核验事实摘要：\n{deterministic[:1800]}"
         )

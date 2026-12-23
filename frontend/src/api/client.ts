@@ -310,6 +310,94 @@ export const sendChatMessage = (payload: { message: string; thread_id?: string }
     method: 'POST',
     body: JSON.stringify(payload),
   });
+
+export interface ChatStreamCallbacks {
+  onInit?: (info: { thread_id: string; pipeline_stage: string }) => void;
+  onTrace?: (ev: {
+    id?: string;
+    event_type?: string;
+    agent: string;
+    summary?: string;
+    payload: Record<string, unknown>;
+    timestamp: string;
+  }) => void;
+  onDelta?: (text: string) => void;
+  onDone?: (session: ChatSession) => void;
+}
+
+export async function sendChatMessageStream(
+  payload: { message: string; thread_id?: string },
+  callbacks: ChatStreamCallbacks,
+): Promise<ChatSession> {
+  const token = getStoredToken();
+  const headers = new Headers({ 'Content-Type': 'application/json' });
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const resp = await fetch('/api/v1/chat/send/stream', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok || !resp.body) {
+    // 兼容极少数环境不支持 ReadableStream 时退化为普通同步发送
+    return sendChatMessage(payload);
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let finalSession: ChatSession | null = null;
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const frames = buffer.split('\n\n');
+    buffer = frames.pop() ?? '';
+
+    for (const frame of frames) {
+      let evName = 'message';
+      const dataLines: string[] = [];
+      for (const line of frame.split('\n')) {
+        if (line.startsWith('event:')) {
+          evName = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trim());
+        }
+      }
+      if (dataLines.length === 0) continue;
+      const rawData = dataLines.join('\n');
+      try {
+        const parsed = JSON.parse(rawData) as Record<string, unknown>;
+        if (evName === 'session_init') {
+          callbacks.onInit?.({
+            thread_id: String(parsed.thread_id ?? ''),
+            pipeline_stage: String(parsed.pipeline_stage ?? 'step1_supervisor'),
+          });
+        } else if (evName === 'trace') {
+          callbacks.onTrace?.(parsed as never);
+        } else if (evName === 'delta') {
+          callbacks.onDelta?.(String(parsed.text ?? ''));
+        } else if (evName === 'done') {
+          finalSession = parsed as unknown as ChatSession;
+          callbacks.onDone?.(finalSession);
+        } else if (evName === 'error') {
+          throw new Error(String(parsed.detail ?? '流式对话执行异常'));
+        }
+      } catch (err) {
+        if (evName === 'error') {
+          throw err;
+        }
+      }
+    }
+  }
+
+  if (!finalSession) {
+    throw new Error('流式响应提前结束，请刷新会话查看结果');
+  }
+  return finalSession;
+}
 export const fetchChatSessions = () => apiRequest<ChatSession[]>('/api/v1/chat/sessions');
 export const fetchChatSession = (threadId: string) =>
   apiRequest<ChatSession>(`/api/v1/chat/sessions/${encodeURIComponent(threadId)}`);
