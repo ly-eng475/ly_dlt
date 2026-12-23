@@ -84,27 +84,18 @@ def test_rbac_strict_tenant_isolation_and_settings_protection() -> None:
         admin_units = client.get("/api/v1/units", headers=admin_h).json()
         assert all(u["floor_rent_per_sqm"] is not None for u in admin_units)
 
-        # 4. 仅园区总经理可修改大模型与 Reranker 系统设置
-        assert (
-            client.put(
-                "/api/v1/settings",
-                headers=leasing_h,
-                json={"llm_base_url": "https://api.deepseek.com/v1", "llm_api_key": "sk-1234567890"},
-            ).status_code
-            == 403
-        )
-        ok_cfg = client.put(
-            "/api/v1/settings",
-            headers=admin_h,
-            json={
-                "llm_base_url": "https://api.deepseek.com/v1",
-                "llm_api_key": "sk-abcd1234efgh",
-                "reranker_base_url": "https://api.siliconflow.cn/v1/rerank",
-                "reranker_api_key": "sk-rerank-99887766",
-            },
-        )
-        assert ok_cfg.status_code == 200
-        body = ok_cfg.json()
-        assert body["llm_mode"] == "external"
-        assert body["reranker_has_api_key"] is True
-        assert "1234" not in body["llm_api_key_masked"]
+        # 4. 系统模型配置统一以 .env 为只读单一信源，且连通性测试接口对受限租户拦截
+        cfg_resp = client.get("/api/v1/settings", headers=admin_h)
+        assert cfg_resp.status_code == 200
+        cfg = cfg_resp.json()
+        assert cfg["config_source"] == ".env"
+        assert cfg["llm_mode"] == "local"
+        assert cfg["embedding_mode"] == "local"
+        assert cfg["reranker_mode"] == "local"
+
+        assert client.post("/api/v1/settings/test-models", headers=tenant_h).status_code == 403
+        probe = client.post("/api/v1/settings/test-models", headers=leasing_h)
+        assert probe.status_code == 200
+        probe_body = probe.json()
+        assert probe_body["overall_status"] == "local_only"
+        assert {item["service"] for item in probe_body["results"]} == {"llm", "embedding", "reranker"}

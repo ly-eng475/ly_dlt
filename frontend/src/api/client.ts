@@ -6,6 +6,7 @@ import type {
   Lead,
   LeasingFollowupTask,
   McpToolsResponse,
+  ModelConnectivityResponse,
   PolicyDocument,
   PolicySearchResponse,
   RuntimeSettings,
@@ -179,8 +180,7 @@ export const fetchToolCallLogs = (limit = 60) =>
 export const fetchAuditLogs = (limit = 60) =>
   apiRequest<AuditLogItem[]>(`/api/v1/audit-logs?limit=${limit}`);
 export const fetchRuntimeSettings = () => apiRequest<RuntimeSettings>('/api/v1/settings');
-export const updateRuntimeSettings = (payload: Record<string, string>) =>
-  apiRequest<RuntimeSettings>('/api/v1/settings', {
-    method: 'PUT',
-    body: JSON.stringify(payload),
+export const testModelsConnectivity = () =>
+  apiRequest<ModelConnectivityResponse>('/api/v1/settings/test-models', {
+    method: 'POST',
   });

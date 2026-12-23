@@ -338,20 +338,42 @@ export interface AuditLogItem {
 }
 
 export interface RuntimeSettings {
+  config_source: string;
   llm_mode: 'external' | 'local';
   llm_engine_label: string;
   llm_base_url: string;
   llm_api_key_masked: string;
   llm_has_api_key: boolean;
   llm_model: string;
+  llm_timeout_seconds: number;
+  llm_temperature: number;
+  embedding_mode: 'external' | 'local';
   embedding_base_url: string;
   embedding_api_key_masked: string;
   embedding_has_api_key: boolean;
   embedding_model: string;
   embedding_dim: number;
+  reranker_mode: 'external' | 'local';
   reranker_base_url: string;
   reranker_api_key_masked: string;
   reranker_has_api_key: boolean;
   reranker_model: string;
   rag_confidence_threshold: number;
+}
+
+export interface ModelConnectivityItem {
+  service: 'llm' | 'embedding' | 'reranker';
+  label: string;
+  mode: 'external' | 'local';
+  status: 'connected' | 'fallback_local' | 'error';
+  model: string;
+  base_url: string;
+  latency_ms: number | null;
+  detail: string;
+}
+
+export interface ModelConnectivityResponse {
+  config_source: string;
+  overall_status: 'connected' | 'local_only' | 'degraded';
+  results: ModelConnectivityItem[];
 }

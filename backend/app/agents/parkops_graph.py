@@ -299,14 +299,31 @@ def build_parkops_graph(checkpointer: Any, rt: ParkOpsRuntime) -> Any:
     def supervisor_router_node(state: ParkOpsState) -> dict[str, Any]:
         thread_id = state["thread_id"]
         session_ctx = rt.event_bus.load_session_context(thread_id)
-        agents, intent = _parse_intent_and_agents(state["user_message"], session_ctx)
+        rule_agents, rule_intent = _parse_intent_and_agents(state["user_message"], session_ctx)
+
+        llm_routed = rt.llm_client.route_and_extract_intent(
+            user_message=state["user_message"],
+            user_role=state["user_role"],
+            session_ctx=session_ctx,
+        )
+        if llm_routed is not None:
+            llm_agents, llm_intent, route_engine = llm_routed
+            # 安全融合：优先采用大模型按需路由，同时保留正则精确提取出的结构化单号/房号
+            agents = llm_agents
+            intent = {**rule_intent, **llm_intent}
+            for strict_slot in ("unit_code", "ticket_no"):
+                if rule_intent.get(strict_slot) and not intent.get(strict_slot):
+                    intent[strict_slot] = rule_intent[strict_slot]
+        else:
+            agents, intent = rule_agents, rule_intent
+            route_engine = rt.llm_client.last_route_engine
 
         rt.event_bus.emit(
             thread_id,
             "supervisor_route",
             "Supervisor",
-            f"第 1 步 RBAC({ROLE_LABELS.get(state['user_role'], state['user_role'])}) 校验通过，Supervisor 按需调度：{', '.join(agents)}",
-            {"active_agents": agents, "parsed_intent": intent},
+            f"第 1 步 RBAC({ROLE_LABELS.get(state['user_role'], state['user_role'])}) 校验通过 | 路由引擎：{route_engine} | 按需调度：{', '.join(agents)}",
+            {"active_agents": agents, "parsed_intent": intent, "route_engine": route_engine},
         )
         return {
             "session_context": session_ctx,
@@ -632,8 +649,8 @@ def build_parkops_graph(checkpointer: Any, rt: ParkOpsRuntime) -> Any:
                 thread_id,
                 "turn_completed",
                 "Supervisor",
-                "L0 只读直通完成，已汇总结果答复（无需人工审批）",
-                {"risk_level": "L0"},
+                f"L0 只读直通完成 | 汇总引擎：{rt.llm_client.last_reply_engine}（无需人工审批）",
+                {"risk_level": "L0", "reply_engine": rt.llm_client.last_reply_engine},
             )
             return {
                 "assistant_reply": reply,
@@ -725,17 +742,29 @@ def build_parkops_graph(checkpointer: Any, rt: ParkOpsRuntime) -> Any:
             "initiator_username": state["username"],
             "initiator_display_name": state["user_display_name"],
             "preview_args": validated_args,
+            "preview_arguments": validated_args,
+            "security_checks": [
+                "① Pydantic 入参格式与边界强校验通过",
+                f"② RBAC 角色({ROLE_LABELS.get(state['user_role'], state['user_role'])})与租户数据隔离通过",
+                f"③ 风险分级判定：{risk_level}（需人工存盘确认）",
+            ],
             "scope_verification": pending_write.get("scope_verification"),
             "idempotency_key": str(validated_args.get("idempotency_key") or f"idem-{thread_id}-{uuid.uuid4().hex[:6]}"),
             "modify_round": modify_round,
             "summary_markdown": reply,
+            "reply_engine": rt.llm_client.last_reply_engine,
         }
         rt.event_bus.emit(
             thread_id,
             "security_gate_passed",
             "SecurityGate",
-            f"第 3 步三道安检通过（第 {modify_round + 1} 轮）：风险分级 {risk_level}，即将进入第 4 步 interrupt 存盘",
-            {"tool_name": tool_name, "risk_level": risk_level, "modify_round": modify_round},
+            f"第 3 步三道安检通过（第 {modify_round + 1} 轮）| 风险 {risk_level} | 汇总引擎：{rt.llm_client.last_reply_engine}",
+            {
+                "tool_name": tool_name,
+                "risk_level": risk_level,
+                "modify_round": modify_round,
+                "reply_engine": rt.llm_client.last_reply_engine,
+            },
         )
         return {
             "pending_write": pending_write_enriched,

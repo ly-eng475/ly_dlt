@@ -33,17 +33,22 @@ router = APIRouter(prefix="/api/v1", tags=["园区经营与业务台账"])
 
 
 class RuntimeSettingsOut(BaseModel):
+    config_source: str = ".env"
     llm_mode: Literal["external", "local"]
     llm_engine_label: str
     llm_base_url: str
     llm_api_key_masked: str
     llm_has_api_key: bool
     llm_model: str
+    llm_timeout_seconds: float
+    llm_temperature: float
+    embedding_mode: Literal["external", "local"]
     embedding_base_url: str
     embedding_api_key_masked: str
     embedding_has_api_key: bool
     embedding_model: str
     embedding_dim: int
+    reranker_mode: Literal["external", "local"]
     reranker_base_url: str
     reranker_api_key_masked: str
     reranker_has_api_key: bool
@@ -51,16 +56,21 @@ class RuntimeSettingsOut(BaseModel):
     rag_confidence_threshold: float
 
 
-class RuntimeSettingsUpdate(BaseModel):
-    llm_base_url: str | None = None
-    llm_api_key: str | None = None
-    llm_model: str | None = None
-    embedding_base_url: str | None = None
-    embedding_api_key: str | None = None
-    embedding_model: str | None = None
-    reranker_base_url: str | None = None
-    reranker_api_key: str | None = None
-    reranker_model: str | None = None
+class ModelConnectivityItem(BaseModel):
+    service: Literal["llm", "embedding", "reranker"]
+    label: str
+    mode: Literal["external", "local"]
+    status: Literal["connected", "fallback_local", "error"]
+    model: str
+    base_url: str
+    latency_ms: float | None = None
+    detail: str
+
+
+class ModelConnectivityResponse(BaseModel):
+    config_source: str = ".env"
+    overall_status: Literal["connected", "local_only", "degraded"]
+    results: list[ModelConnectivityItem]
 
 
 class LeadCreate(BaseModel):
@@ -100,42 +110,54 @@ def _mask_secret(secret: str) -> str:
     return f"{secret[:4]}****{secret[-4:]}"
 
 
-def get_effective_runtime_config(settings: Settings, db: Session) -> dict[str, str]:
-    """合并环境变量与数据库 SystemSetting 覆盖项，得到实时生效的 LLM/Embedding/Reranker 参数。"""
-    rows = db.scalars(select(SystemSetting)).all()
-    overrides = {row.key: row.value for row in rows}
+def get_effective_runtime_config(settings: Settings, db: Session | None = None) -> dict[str, str]:
+    """统一以项目根目录 .env (Settings) 为唯一模型配置源，避免数据库覆盖导致配置冲突。"""
+    _ = db
     return {
-        "llm_base_url": overrides.get("llm_base_url", settings.llm_base_url).strip(),
-        "llm_api_key": overrides.get("llm_api_key", settings.llm_api_key).strip(),
-        "llm_model": overrides.get("llm_model", settings.llm_model).strip() or "deepseek-chat",
-        "embedding_base_url": overrides.get("embedding_base_url", settings.embedding_base_url).strip(),
-        "embedding_api_key": overrides.get("embedding_api_key", settings.embedding_api_key).strip(),
-        "embedding_model": overrides.get("embedding_model", settings.embedding_model).strip()
-        or "BAAI/bge-m3",
-        "reranker_base_url": overrides.get("reranker_base_url", settings.reranker_base_url).strip(),
-        "reranker_api_key": overrides.get("reranker_api_key", settings.reranker_api_key).strip(),
-        "reranker_model": overrides.get("reranker_model", settings.reranker_model).strip()
-        or "BAAI/bge-reranker-large",
+        "llm_base_url": settings.llm_base_url.strip(),
+        "llm_api_key": settings.llm_api_key.strip(),
+        "llm_model": settings.llm_model.strip() or "deepseek-chat",
+        "embedding_base_url": settings.embedding_base_url.strip(),
+        "embedding_api_key": settings.embedding_api_key.strip(),
+        "embedding_model": settings.embedding_model.strip() or "BAAI/bge-m3",
+        "reranker_base_url": settings.reranker_base_url.strip(),
+        "reranker_api_key": settings.reranker_api_key.strip(),
+        "reranker_model": settings.reranker_model.strip() or "BAAI/bge-reranker-large",
     }
 
 
-def _build_settings_out(settings: Settings, db: Session) -> RuntimeSettingsOut:
+def _build_settings_out(settings: Settings, db: Session | None = None) -> RuntimeSettingsOut:
     effective = get_effective_runtime_config(settings, db)
     llm_mode: Literal["external", "local"] = (
         "external" if (effective["llm_api_key"] and effective["llm_base_url"]) else "local"
     )
+    embedding_mode: Literal["external", "local"] = (
+        "external"
+        if (effective["embedding_api_key"] and effective["embedding_base_url"])
+        else "local"
+    )
+    reranker_mode: Literal["external", "local"] = (
+        "external"
+        if (effective["reranker_api_key"] and effective["reranker_base_url"])
+        else "local"
+    )
     return RuntimeSettingsOut(
+        config_source=".env",
         llm_mode=llm_mode,
         llm_engine_label="外部大模型 API" if llm_mode == "external" else "内置本地引擎",
         llm_base_url=effective["llm_base_url"],
         llm_api_key_masked=_mask_secret(effective["llm_api_key"]),
         llm_has_api_key=bool(effective["llm_api_key"]),
         llm_model=effective["llm_model"],
+        llm_timeout_seconds=float(settings.llm_timeout_seconds),
+        llm_temperature=float(settings.llm_temperature),
+        embedding_mode=embedding_mode,
         embedding_base_url=effective["embedding_base_url"],
         embedding_api_key_masked=_mask_secret(effective["embedding_api_key"]),
         embedding_has_api_key=bool(effective["embedding_api_key"]),
         embedding_model=effective["embedding_model"],
         embedding_dim=settings.embedding_dim,
+        reranker_mode=reranker_mode,
         reranker_base_url=effective["reranker_base_url"],
         reranker_api_key_masked=_mask_secret(effective["reranker_api_key"]),
         reranker_has_api_key=bool(effective["reranker_api_key"]),
@@ -548,10 +570,14 @@ def list_audit_logs(
     ]
 
 
-# ==================== 系统模型配置 ====================
+# ==================== 系统模型只读配置与连通性测试（以 .env 为唯一源） ====================
 
 
-@router.get("/settings", response_model=RuntimeSettingsOut, summary="获取大模型/Embedding/Reranker 运行配置")
+@router.get(
+    "/settings",
+    response_model=RuntimeSettingsOut,
+    summary="只读获取根目录 .env 生效的模型/向量/精排运行配置",
+)
 def get_runtime_settings(
     request: Request,
     db: Session = Depends(get_db),
@@ -561,21 +587,26 @@ def get_runtime_settings(
     return _build_settings_out(settings, db)
 
 
-@router.put("/settings", response_model=RuntimeSettingsOut, summary="更新大模型/Embedding/Reranker 运行配置")
-def update_runtime_settings(
-    payload: RuntimeSettingsUpdate,
+@router.post(
+    "/settings/test-models",
+    response_model=ModelConnectivityResponse,
+    summary="一键实测 .env 中 LLM / Embedding / Reranker 外部接口连通性与耗时",
+)
+def test_models_connectivity(
     request: Request,
-    db: Session = Depends(get_db),
-    _: User = Depends(require_roles("park_admin")),
-) -> RuntimeSettingsOut:
-    for key, value in payload.model_dump(exclude_unset=True).items():
-        if value is None:
-            continue
-        existing = db.get(SystemSetting, key)
-        if existing is None:
-            db.add(SystemSetting(key=key, value=value.strip()))
-        else:
-            existing.value = value.strip()
-    db.commit()
-    settings = getattr(request.app.state, "settings", None) or get_settings()
-    return _build_settings_out(settings, db)
+    _: User = Depends(require_roles("park_admin", "leasing_manager", "ops_dispatcher")),
+) -> ModelConnectivityResponse:
+    llm_client = request.app.state.llm_client
+    rag_service = request.app.state.rag_service
+    results = [
+        ModelConnectivityItem(**llm_client.test_connection()),
+        ModelConnectivityItem(**rag_service.embedding.test_connection()),
+        ModelConnectivityItem(**rag_service.reranker.test_connection()),
+    ]
+    if any(r.status == "error" for r in results):
+        overall: Literal["connected", "local_only", "degraded"] = "degraded"
+    elif any(r.status == "connected" for r in results):
+        overall = "connected"
+    else:
+        overall = "local_only"
+    return ModelConnectivityResponse(config_source=".env", overall_status=overall, results=results)

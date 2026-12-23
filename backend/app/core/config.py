@@ -57,6 +57,8 @@ class Settings(BaseSettings):
     llm_base_url: str = ""
     llm_api_key: str = ""
     llm_model: str = "deepseek-chat"
+    llm_timeout_seconds: float = 25.0
+    llm_temperature: float = 0.2
 
     # BGE-M3 Embedding 接口配置（留空自动启用内置本地双路向量引擎）
     embedding_base_url: str = ""

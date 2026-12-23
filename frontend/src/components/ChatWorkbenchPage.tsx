@@ -173,7 +173,12 @@ export function ChatWorkbenchPage({
   }, [currentUser?.username, initialThreadId]);
 
   useEffect(() => {
-    const preview = activeSession?.pending_hitl?.preview_arguments;
+    const rawPending = activeSession?.pending_hitl as
+      | (typeof activeSession extends null ? never : Record<string, unknown>)
+      | undefined;
+    const preview = (rawPending?.preview_arguments ?? rawPending?.preview_args) as
+      | Record<string, unknown>
+      | undefined;
     if (preview && typeof preview === 'object') {
       const next: Record<string, string> = {};
       for (const [k, v] of Object.entries(preview)) {

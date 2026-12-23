@@ -293,6 +293,49 @@ describe('园区智营罗盘（ParkOps Agent）前端工作台', () => {
             ],
           });
         }
+        if (url.endsWith('/api/v1/settings')) {
+          return jsonResponse({
+            config_source: '.env',
+            llm_mode: 'local',
+            llm_engine_label: '内置本地引擎',
+            llm_base_url: '',
+            llm_api_key_masked: '',
+            llm_has_api_key: false,
+            llm_model: 'deepseek-chat',
+            llm_timeout_seconds: 25,
+            llm_temperature: 0.2,
+            embedding_mode: 'local',
+            embedding_base_url: '',
+            embedding_api_key_masked: '',
+            embedding_has_api_key: false,
+            embedding_model: 'BAAI/bge-m3',
+            embedding_dim: 256,
+            reranker_mode: 'local',
+            reranker_base_url: '',
+            reranker_api_key_masked: '',
+            reranker_has_api_key: false,
+            reranker_model: 'BAAI/bge-reranker-large',
+            rag_confidence_threshold: 0.35,
+          });
+        }
+        if (url.endsWith('/api/v1/settings/test-models') && method === 'POST') {
+          return jsonResponse({
+            config_source: '.env',
+            overall_status: 'local_only',
+            results: [
+              {
+                service: 'llm',
+                label: '推理大模型（OpenAI 兼容）',
+                mode: 'local',
+                status: 'fallback_local',
+                model: 'deepseek-chat',
+                base_url: '',
+                latency_ms: null,
+                detail: '未在根目录 .env 填写 LLM_BASE_URL 与 LLM_API_KEY，当前正常运行内置本地引擎。',
+              },
+            ],
+          });
+        }
         return jsonResponse([]);
       }),
     );
@@ -333,5 +376,11 @@ describe('园区智营罗盘（ParkOps Agent）前端工作台', () => {
     fireEvent.click(screen.getAllByRole('button', { name: /MCP 15 工具中心/ })[0]);
     expect(await screen.findByText(/FastMCP 15 业务工具标准目录/)).toBeInTheDocument();
     expect(await screen.findAllByText('query_park_kpis')).not.toHaveLength(0);
+
+    fireEvent.click(screen.getAllByRole('button', { name: /审计日志与设置/ })[0]);
+    fireEvent.click(await screen.findByRole('button', { name: /模型与 RAG 引擎配置/ }));
+    expect(await screen.findByText(/唯一配置源：根目录/)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /一键测试模型连通性/ }));
+    expect(await screen.findByText(/实时连通性测试结果/)).toBeInTheDocument();
   });
 });

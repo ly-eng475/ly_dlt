@@ -164,6 +164,53 @@ class EmbeddingService:
     def embed_sparse(self, texts: Sequence[str]) -> list[dict[int, float]]:
         return [local_embed_sparse(t) for t in texts]
 
+    def test_connection(self) -> dict[str, Any]:
+        """实时探测 .env 中配置的 BGE-M3 Embedding API 连通性与耗时。"""
+        import time
+
+        base_url = self.settings.embedding_base_url.strip()
+        api_key = self.settings.embedding_api_key.strip()
+        model = self.settings.embedding_model.strip() or "BAAI/bge-m3"
+        if not (base_url and api_key):
+            return {
+                "service": "embedding",
+                "label": "向量模型（BGE-M3 Embedding）",
+                "mode": "local",
+                "status": "fallback_local",
+                "model": model,
+                "base_url": base_url,
+                "latency_ms": None,
+                "detail": "未在根目录 .env 填写 EMBEDDING_BASE_URL 与 EMBEDDING_API_KEY，当前使用内置本地 Dense+Sparse 引擎。",
+            }
+        started = time.perf_counter()
+        try:
+            client = OpenAI(api_key=api_key, base_url=base_url, timeout=12.0)
+            resp = client.embeddings.create(model=model, input=["园区政策连通性探测"])
+            elapsed = round((time.perf_counter() - started) * 1000.0, 2)
+            dim = len(resp.data[0].embedding) if resp.data else 0
+            return {
+                "service": "embedding",
+                "label": "向量模型（BGE-M3 Embedding）",
+                "mode": "external",
+                "status": "connected",
+                "model": model,
+                "base_url": base_url,
+                "latency_ms": elapsed,
+                "detail": f"外部 Embedding 接口连通成功，原始向量维度 {dim}（入库适配维度 {self.dim}）。",
+            }
+        except Exception as exc:
+            elapsed = round((time.perf_counter() - started) * 1000.0, 2)
+            return {
+                "service": "embedding",
+                "label": "向量模型（BGE-M3 Embedding）",
+                "mode": "external",
+                "status": "error",
+                "model": model,
+                "base_url": base_url,
+                "latency_ms": elapsed,
+                "detail": f"外部 Embedding 接口调用失败（检索将自动降级本地向量引擎）：{exc}",
+            }
+
 
 class RerankerService:
     """BGE-Reranker-Large 精排服务（外部标准 Rerank API 优先，未配 Key 时启用本地交叉特征精排）。"""
@@ -280,3 +327,69 @@ class RerankerService:
 
         candidates.sort(key=lambda x: x["rerank_score"], reverse=True)
         return candidates
+
+    def test_connection(self) -> dict[str, Any]:
+        """实时探测 .env 中配置的 BGE-Reranker 精排 API 连通性与耗时。"""
+        import time
+
+        base_url = self.settings.reranker_base_url.strip()
+        api_key = self.settings.reranker_api_key.strip()
+        model = self.settings.reranker_model.strip() or "BAAI/bge-reranker-large"
+        if not (base_url and api_key):
+            return {
+                "service": "reranker",
+                "label": "精排模型（BGE-Reranker-Large）",
+                "mode": "local",
+                "status": "fallback_local",
+                "model": model,
+                "base_url": base_url,
+                "latency_ms": None,
+                "detail": "未在根目录 .env 填写 RERANKER_BASE_URL 与 RERANKER_API_KEY，当前使用内置本地交叉特征精排引擎。",
+            }
+        started = time.perf_counter()
+        try:
+            resp = httpx.post(
+                base_url,
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json={
+                    "model": model,
+                    "query": "高新技术企业租金补贴",
+                    "documents": ["高新技术企业可享受最高 25% 租金补贴"],
+                    "top_n": 1,
+                },
+                timeout=12.0,
+            )
+            elapsed = round((time.perf_counter() - started) * 1000.0, 2)
+            if resp.status_code == 200:
+                return {
+                    "service": "reranker",
+                    "label": "精排模型（BGE-Reranker-Large）",
+                    "mode": "external",
+                    "status": "connected",
+                    "model": model,
+                    "base_url": base_url,
+                    "latency_ms": elapsed,
+                    "detail": "外部 Reranker 精排接口连通成功（HTTP 200）。",
+                }
+            return {
+                "service": "reranker",
+                "label": "精排模型（BGE-Reranker-Large）",
+                "mode": "external",
+                "status": "error",
+                "model": model,
+                "base_url": base_url,
+                "latency_ms": elapsed,
+                "detail": f"外部 Reranker 返回 HTTP {resp.status_code}：{resp.text[:160]}",
+            }
+        except Exception as exc:
+            elapsed = round((time.perf_counter() - started) * 1000.0, 2)
+            return {
+                "service": "reranker",
+                "label": "精排模型（BGE-Reranker-Large）",
+                "mode": "external",
+                "status": "error",
+                "model": model,
+                "base_url": base_url,
+                "latency_ms": elapsed,
+                "detail": f"外部 Reranker 接口调用失败（检索将自动降级本地精排引擎）：{exc}",
+            }
