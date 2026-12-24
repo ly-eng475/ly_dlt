@@ -6,9 +6,9 @@ from collections import Counter
 from datetime import date
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import Settings, get_settings
@@ -197,10 +197,13 @@ def get_dashboard_summary(
     monthly_rent_wan = round(sum(t.monthly_rent for t in tenants) / 10_000.0, 2)
 
     active_leads = db.scalar(select(func.count(Lead.id))) or 0
+    total_leasing_tasks = db.scalar(select(func.count(LeasingFollowupTask.id))) or 0
+    total_tickets = db.scalar(select(func.count(ServiceTicket.id))) or 0
     active_policies = (
         db.scalar(select(func.count(PolicyDocument.id)).where(PolicyDocument.status == "active"))
         or 0
     )
+    total_policies = db.scalar(select(func.count(PolicyDocument.id))) or 0
     open_tickets = (
         db.scalar(
             select(func.count(ServiceTicket.id)).where(
@@ -254,6 +257,9 @@ def get_dashboard_summary(
         "monthly_rent_wan": monthly_rent_wan,
         "active_tenants": len(tenants),
         "active_leads": active_leads,
+        "total_leasing_tasks": total_leasing_tasks,
+        "total_tickets": total_tickets,
+        "total_policies": total_policies,
         "active_policies": active_policies,
         "open_tickets": open_tickets,
         "pending_hitl": pending_hitl,
@@ -294,22 +300,40 @@ def list_buildings(
     ]
 
 
-@router.get("/units", summary="查询空间单元资产列表")
+@router.get("/units", summary="查询空间单元资产列表（支持分页与搜索）")
 def list_units(
+    response: Response,
     building_code: str | None = Query(default=None),
     unit_status: str | None = Query(default=None, alias="status"),
     min_vacant_days: int | None = Query(default=None),
+    search: str | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
-    stmt = select(Unit).options(selectinload(Unit.building)).order_by(Unit.unit_code.asc())
+    base_stmt = select(Unit).join(Building, Unit.building_id == Building.id)
     if unit_status:
-        stmt = stmt.where(Unit.status == unit_status)
-    units = db.scalars(stmt).all()
+        base_stmt = base_stmt.where(Unit.status == unit_status)
     if building_code:
-        units = [u for u in units if u.building.code == building_code]
+        base_stmt = base_stmt.where(Building.code == building_code)
     if min_vacant_days is not None:
-        units = [u for u in units if u.vacant_days >= min_vacant_days]
+        base_stmt = base_stmt.where(Unit.vacant_days >= min_vacant_days)
+    if search and search.strip():
+        kw = f"%{search.strip()}%"
+        base_stmt = base_stmt.where(
+            or_(Unit.unit_code.ilike(kw), Building.name.ilike(kw), Building.building_type.ilike(kw))
+        )
+
+    total = db.scalar(select(func.count()).select_from(base_stmt.subquery())) or 0
+    response.headers["X-Total-Count"] = str(total)
+
+    stmt = base_stmt.options(selectinload(Unit.building)).order_by(Unit.unit_code.asc())
+    if offset:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    units = db.scalars(stmt).all()
     is_tenant = current_user.role == "tenant_user"
     return [
         {
@@ -355,12 +379,33 @@ def create_unit(
 # ==================== 招商线索与跟进任务（租户禁止访问） ====================
 
 
-@router.get("/leads", summary="查询企业招商需求线索列表")
+@router.get("/leads", summary="查询企业招商需求线索列表（支持分页与搜索）")
 def list_leads(
+    response: Response,
+    search: str | None = Query(default=None),
+    lead_status: str | None = Query(default=None, alias="status"),
+    limit: int | None = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     _: User = Depends(require_roles("park_admin", "leasing_manager", "ops_dispatcher")),
 ) -> list[dict[str, Any]]:
-    rows = db.scalars(select(Lead).order_by(Lead.id.asc())).all()
+    base_stmt = select(Lead)
+    if lead_status:
+        base_stmt = base_stmt.where(Lead.status == lead_status)
+    if search and search.strip():
+        kw = f"%{search.strip()}%"
+        base_stmt = base_stmt.where(
+            or_(Lead.company_name.ilike(kw), Lead.industry.ilike(kw), Lead.contact_name.ilike(kw))
+        )
+    total = db.scalar(select(func.count()).select_from(base_stmt.subquery())) or 0
+    response.headers["X-Total-Count"] = str(total)
+
+    stmt = base_stmt.order_by(Lead.id.asc())
+    if offset:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    rows = db.scalars(stmt).all()
     return [
         {
             "id": ld.id,
@@ -396,12 +441,34 @@ def create_lead(
     return {"id": lead.id, "company_name": lead.company_name, "status": lead.status}
 
 
-@router.get("/leasing-tasks", summary="查询已确认写入的招商跟进任务列表")
+@router.get("/leasing-tasks", summary="查询已确认写入的招商跟进任务列表（支持分页与搜索）")
 def list_leasing_tasks(
+    response: Response,
+    search: str | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     _: User = Depends(require_roles("park_admin", "leasing_manager", "ops_dispatcher")),
 ) -> list[dict[str, Any]]:
-    rows = db.scalars(select(LeasingFollowupTask).order_by(LeasingFollowupTask.id.desc())).all()
+    base_stmt = select(LeasingFollowupTask)
+    if search and search.strip():
+        kw = f"%{search.strip()}%"
+        base_stmt = base_stmt.where(
+            or_(
+                LeasingFollowupTask.task_no.ilike(kw),
+                LeasingFollowupTask.company_name.ilike(kw),
+                LeasingFollowupTask.unit_code.ilike(kw),
+            )
+        )
+    total = db.scalar(select(func.count()).select_from(base_stmt.subquery())) or 0
+    response.headers["X-Total-Count"] = str(total)
+
+    stmt = base_stmt.order_by(LeasingFollowupTask.id.desc())
+    if offset:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    rows = db.scalars(stmt).all()
     return [
         {
             "id": t.id,
@@ -423,21 +490,45 @@ def list_leasing_tasks(
     ]
 
 
-# ==================== 在园企业档案（租户仅可见本企业） ====================
+# ==================== 在园企业档案 ====================
 
 
-@router.get("/tenants", summary="查询在园企业档案列表（租户角色仅返回本企业）")
+@router.get("/tenants", summary="查询在园企业档案列表（支持分页与搜索）")
 def list_tenants(
+    response: Response,
+    search: str | None = Query(default=None),
+    industry: str | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
+    base_stmt = select(Tenant).join(Unit, Tenant.unit_id == Unit.id)
+    if current_user.role == "tenant_user":
+        base_stmt = base_stmt.where(Tenant.id == current_user.tenant_id)
+    if industry:
+        base_stmt = base_stmt.where(Tenant.industry == industry)
+    if search and search.strip():
+        kw = f"%{search.strip()}%"
+        base_stmt = base_stmt.where(
+            or_(
+                Tenant.company_name.ilike(kw),
+                Tenant.industry.ilike(kw),
+                Unit.unit_code.ilike(kw),
+                Tenant.contact_name.ilike(kw),
+            )
+        )
+    total = db.scalar(select(func.count()).select_from(base_stmt.subquery())) or 0
+    response.headers["X-Total-Count"] = str(total)
+
     stmt = (
-        select(Tenant)
-        .options(selectinload(Tenant.unit).selectinload(Unit.building))
+        base_stmt.options(selectinload(Tenant.unit).selectinload(Unit.building))
         .order_by(Tenant.id.asc())
     )
-    if current_user.role == "tenant_user":
-        stmt = stmt.where(Tenant.id == current_user.tenant_id)
+    if offset:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
     tenants = db.scalars(stmt).all()
     return [
         {
@@ -470,23 +561,45 @@ def list_tenants(
     ]
 
 
-# ==================== 统一企业服务工单中心（租户仅可见本企业工单） ====================
+# ==================== 统一企业服务工单中心 ====================
 
 
-@router.get("/tickets", summary="查询统一企业服务工单中心（按 ticket_type / status 筛选）")
+@router.get("/tickets", summary="查询统一企业服务工单中心（支持分页与搜索）")
 def list_service_tickets(
+    response: Response,
     ticket_type: str | None = Query(default=None),
     ticket_status: str | None = Query(default=None, alias="status"),
+    search: str | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
-    stmt = select(ServiceTicket).order_by(ServiceTicket.id.desc())
+    base_stmt = select(ServiceTicket)
     if current_user.role == "tenant_user":
-        stmt = stmt.where(ServiceTicket.enterprise_id == current_user.tenant_id)
+        base_stmt = base_stmt.where(ServiceTicket.enterprise_id == current_user.tenant_id)
     if ticket_type:
-        stmt = stmt.where(ServiceTicket.ticket_type == ticket_type)
+        base_stmt = base_stmt.where(ServiceTicket.ticket_type == ticket_type)
     if ticket_status:
-        stmt = stmt.where(ServiceTicket.status == ticket_status)
+        base_stmt = base_stmt.where(ServiceTicket.status == ticket_status)
+    if search and search.strip():
+        kw = f"%{search.strip()}%"
+        base_stmt = base_stmt.where(
+            or_(
+                ServiceTicket.ticket_no.ilike(kw),
+                ServiceTicket.company_name.ilike(kw),
+                ServiceTicket.unit_code.ilike(kw),
+                ServiceTicket.title.ilike(kw),
+            )
+        )
+    total = db.scalar(select(func.count()).select_from(base_stmt.subquery())) or 0
+    response.headers["X-Total-Count"] = str(total)
+
+    stmt = base_stmt.order_by(ServiceTicket.id.desc())
+    if offset:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
     rows = db.scalars(stmt).all()
     return [
         {

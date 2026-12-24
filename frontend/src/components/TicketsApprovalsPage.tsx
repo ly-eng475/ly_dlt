@@ -6,6 +6,7 @@ import {
   Clock,
   Download,
   Plus,
+  Search,
   Wrench,
   X,
 } from 'lucide-react';
@@ -13,17 +14,21 @@ import {
   createServiceTicketManual,
   downloadAuthenticatedFile,
   fetchPendingApprovals,
-  fetchServiceTickets,
-  fetchTenants,
+  fetchServiceTicketsPaged,
+  fetchTenantsPaged,
   transitionTicketManual,
 } from '../api/client';
 import type { ChatSession, ServiceTicket, Tenant, UserInfo } from '../types/domain';
+import { PaginationBar } from './PaginationBar';
 import { useToast } from './ToastProvider';
 
 interface TicketsApprovalsPageProps {
   currentUser: UserInfo | null;
   onJumpToSession: (threadId: string) => void;
 }
+
+const TICKET_PAGE_SIZE = 20;
+const TENANT_PAGE_SIZE = 18;
 
 const TICKET_TYPE_LABELS: Record<string, { label: string; badge: string }> = {
   policy_application: { label: '政策补贴申请', badge: 'bg-blue-50 text-[#1E40AF]' },
@@ -52,11 +57,20 @@ export function TicketsApprovalsPage({
 }: TicketsApprovalsPageProps) {
   const { pushToast } = useToast();
   const [subTab, setSubTab] = useState<'tickets' | 'approvals' | 'tenants'>('tickets');
+
   const [tickets, setTickets] = useState<ServiceTicket[]>([]);
+  const [ticketsTotal, setTicketsTotal] = useState(0);
+  const [ticketsPage, setTicketsPage] = useState(1);
+
   const [approvals, setApprovals] = useState<ChatSession[]>([]);
+
   const [tenants, setTenants] = useState<Tenant[]>([]);
+  const [tenantsTotal, setTenantsTotal] = useState(0);
+  const [tenantsPage, setTenantsPage] = useState(1);
+
   const [typeFilter, setTypeFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [searchText, setSearchText] = useState('');
   const [showNewTicket, setShowNewTicket] = useState(false);
   const [tkForm, setTkForm] = useState({
     ticket_type: 'repair_request',
@@ -77,17 +91,26 @@ export function TicketsApprovalsPage({
 
   async function reloadData() {
     try {
-      const [tkList, appList, tenList] = await Promise.all([
-        fetchServiceTickets({
+      const [tkPaged, appList, tenPaged] = await Promise.all([
+        fetchServiceTicketsPaged({
           ticket_type: typeFilter || undefined,
           status: statusFilter || undefined,
+          search: subTab === 'tickets' && searchText.trim() ? searchText.trim() : undefined,
+          limit: TICKET_PAGE_SIZE,
+          offset: (ticketsPage - 1) * TICKET_PAGE_SIZE,
         }),
         fetchPendingApprovals(),
-        fetchTenants(),
+        fetchTenantsPaged({
+          search: subTab === 'tenants' && searchText.trim() ? searchText.trim() : undefined,
+          limit: TENANT_PAGE_SIZE,
+          offset: (tenantsPage - 1) * TENANT_PAGE_SIZE,
+        }),
       ]);
-      setTickets(tkList);
+      setTickets(tkPaged.items);
+      setTicketsTotal(tkPaged.total);
       setApprovals(appList);
-      setTenants(tenList);
+      setTenants(tenPaged.items);
+      setTenantsTotal(tenPaged.total);
     } catch {
       // 忽略异常
     }
@@ -96,7 +119,15 @@ export function TicketsApprovalsPage({
   useEffect(() => {
     void reloadData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentUser?.username, typeFilter, statusFilter]);
+  }, [
+    currentUser?.username,
+    subTab,
+    typeFilter,
+    statusFilter,
+    searchText,
+    ticketsPage,
+    tenantsPage,
+  ]);
 
   async function handleCreateTicket(e: React.FormEvent) {
     e.preventDefault();
@@ -109,6 +140,7 @@ export function TicketsApprovalsPage({
       pushToast(`服务工单 ${res.ticket_no} 已创建`);
       setTkForm((p) => ({ ...p, title: '', description: '' }));
       setShowNewTicket(false);
+      setTicketsPage(1);
       await reloadData();
     } catch (err) {
       pushToast(err instanceof Error ? err.message : '提交工单失败', 'error');
@@ -153,9 +185,9 @@ export function TicketsApprovalsPage({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="park-segmented">
           {[
-            { id: 'tickets', label: '企业服务工单', count: tickets.length, icon: Wrench },
+            { id: 'tickets', label: '企业服务工单', count: ticketsTotal, icon: Wrench },
             { id: 'approvals', label: '待核准事项', count: approvals.length, icon: ClipboardCheck },
-            { id: 'tenants', label: '在园企业档案', count: tenants.length, icon: Building2 },
+            { id: 'tenants', label: '在园企业档案', count: tenantsTotal, icon: Building2 },
           ].map((item) => {
             const Icon = item.icon;
             const active = subTab === item.id;
@@ -163,7 +195,10 @@ export function TicketsApprovalsPage({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setSubTab(item.id as 'tickets' | 'approvals' | 'tenants')}
+                onClick={() => {
+                  setSubTab(item.id as 'tickets' | 'approvals' | 'tenants');
+                  setSearchText('');
+                }}
                 className={`park-segmented-btn ${
                   active ? 'park-segmented-btn-active' : 'park-segmented-btn-idle'
                 }`}
@@ -175,70 +210,96 @@ export function TicketsApprovalsPage({
                     active ? 'bg-blue-50 text-[#1E40AF]' : 'bg-slate-200/70 text-slate-600'
                   }`}
                 >
-                  {item.count}
+                  {item.count.toLocaleString()}
                 </span>
               </button>
             );
           })}
         </div>
 
-        {subTab === 'tickets' && (
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <select
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value)}
-              className="park-input py-1.5"
-            >
-              <option value="">全部类别</option>
-              <option value="policy_application">政策补贴申请</option>
-              <option value="enterprise_request">综合企服申请</option>
-              <option value="repair_request">物业故障报修</option>
-            </select>
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="park-input py-1.5"
-            >
-              <option value="">全部状态</option>
-              <option value="open">待派单</option>
-              <option value="assigned">已派单</option>
-              <option value="in_progress">处理中</option>
-              <option value="resolved">已解决</option>
-              <option value="closed">已结案</option>
-            </select>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {(subTab === 'tickets' || subTab === 'tenants') && (
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                value={searchText}
+                onChange={(e) => {
+                  setSearchText(e.target.value);
+                  setTicketsPage(1);
+                  setTenantsPage(1);
+                }}
+                placeholder={
+                  subTab === 'tickets' ? '搜索工单号 / 企业 / 标题…' : '搜索企业 / 行业 / 单元…'
+                }
+                className="park-input w-48 py-1.5 pl-8"
+              />
+            </div>
+          )}
+
+          {subTab === 'tickets' && (
+            <>
+              <select
+                value={typeFilter}
+                onChange={(e) => {
+                  setTypeFilter(e.target.value);
+                  setTicketsPage(1);
+                }}
+                className="park-input py-1.5"
+              >
+                <option value="">全部类别</option>
+                <option value="policy_application">政策补贴申请</option>
+                <option value="enterprise_request">综合企服申请</option>
+                <option value="repair_request">物业故障报修</option>
+              </select>
+              <select
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setTicketsPage(1);
+                }}
+                className="park-input py-1.5"
+              >
+                <option value="">全部状态</option>
+                <option value="open">待派单</option>
+                <option value="assigned">已派单</option>
+                <option value="in_progress">处理中</option>
+                <option value="resolved">已解决</option>
+                <option value="closed">已结案</option>
+              </select>
+              <button
+                type="button"
+                onClick={() =>
+                  void downloadAuthenticatedFile('/api/v1/export/tickets?format=xlsx', 'parkops_tickets.xlsx')
+                }
+                className="park-btn-secondary py-1.5"
+              >
+                <Download className="h-3.5 w-3.5" />
+                导出 Excel
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowNewTicket((v) => !v)}
+                className="park-btn-primary py-1.5"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                新建工单
+              </button>
+            </>
+          )}
+
+          {subTab === 'tenants' && (
             <button
               type="button"
               onClick={() =>
-                void downloadAuthenticatedFile('/api/v1/export/tickets?format=xlsx', 'parkops_tickets.xlsx')
+                void downloadAuthenticatedFile('/api/v1/export/tenants?format=xlsx', 'parkops_tenants.xlsx')
               }
               className="park-btn-secondary py-1.5"
             >
               <Download className="h-3.5 w-3.5" />
-              导出 Excel
+              导出企业台账
             </button>
-            <button
-              type="button"
-              onClick={() => setShowNewTicket((v) => !v)}
-              className="park-btn-primary py-1.5"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              新建工单
-            </button>
-          </div>
-        )}
-
-        {subTab === 'tenants' && (
-          <button
-            type="button"
-            onClick={() =>
-              void downloadAuthenticatedFile('/api/v1/export/tenants?format=xlsx', 'parkops_tenants.xlsx')
-            }
-            className="park-btn-secondary py-1.5"
-          >
-            <Download className="h-3.5 w-3.5" />
-            导出企业台账
-          </button>
-        )}
+          )}
+        </div>
       </div>
 
       {/* 新建工单表单 */}
@@ -402,6 +463,12 @@ export function TicketsApprovalsPage({
               </tbody>
             </table>
           </div>
+          <PaginationBar
+            total={ticketsTotal}
+            page={ticketsPage}
+            pageSize={TICKET_PAGE_SIZE}
+            onPageChange={setTicketsPage}
+          />
         </div>
       )}
 
@@ -463,32 +530,46 @@ export function TicketsApprovalsPage({
 
       {/* 在园企业档案 */}
       {subTab === 'tenants' && (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {tenants.map((t) => (
-            <div key={t.id} className="park-card-hover p-5">
-              <div className="flex items-start justify-between gap-2">
-                <h4 className="truncate text-sm font-semibold text-slate-900">{t.company_name}</h4>
-                <span className="park-badge shrink-0 bg-blue-50 text-[#1E40AF]">{t.industry}</span>
-              </div>
-              <div className="mt-3 space-y-1.5 text-xs text-slate-600">
-                <div className="park-num">
-                  承租空间：
-                  <strong className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-900">
-                    {t.unit_code}
-                  </strong>{' '}
-                  <span className="text-slate-500">
-                    （{t.building_name} · {t.area_sqm}㎡）
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {tenants.map((t) => (
+              <div key={t.id} className="park-card-hover p-5">
+                <div className="flex items-start justify-between gap-2">
+                  <h4 className="truncate text-sm font-semibold text-slate-900">
+                    {t.company_name}
+                  </h4>
+                  <span className="park-badge shrink-0 bg-blue-50 text-[#1E40AF]">
+                    {t.industry}
                   </span>
                 </div>
-                <div className="park-num">
-                  联系人：{t.contact_name} · 团队 {t.headcount} 人 · 租期至 {t.lease_end_date}
-                </div>
-                <div className="pt-1 text-[11px] text-emerald-700">
-                  维保范围：{t.property_service_scope.slice(0, 3).join('、')}
+                <div className="mt-3 space-y-1.5 text-xs text-slate-600">
+                  <div className="park-num">
+                    承租空间：
+                    <strong className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-900">
+                      {t.unit_code}
+                    </strong>{' '}
+                    <span className="text-slate-500">
+                      （{t.building_name} · {t.area_sqm}㎡）
+                    </span>
+                  </div>
+                  <div className="park-num">
+                    联系人：{t.contact_name} · 团队 {t.headcount} 人 · 租期至 {t.lease_end_date}
+                  </div>
+                  <div className="pt-1 text-[11px] text-emerald-700">
+                    维保范围：{t.property_service_scope.slice(0, 3).join('、')}
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
+          <div className="park-card overflow-hidden">
+            <PaginationBar
+              total={tenantsTotal}
+              page={tenantsPage}
+              pageSize={TENANT_PAGE_SIZE}
+              onPageChange={setTenantsPage}
+            />
+          </div>
         </div>
       )}
 

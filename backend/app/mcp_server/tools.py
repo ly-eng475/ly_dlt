@@ -275,7 +275,7 @@ def _exec_query_enterprise_requirements(db: Session, args: dict[str, Any]) -> di
                 "status": ld.status,
             }
         )
-    return {"count": len(filtered), "requirements": filtered}
+    return {"count": len(filtered), "requirements": filtered[:20]}
 
 
 def _exec_match_enterprise_to_space(db: Session, args: dict[str, Any]) -> dict[str, Any]:
@@ -546,7 +546,7 @@ def _exec_query_ticket_status(
 def verify_service_scope(description: str, title: str, tenant: Tenant | None) -> tuple[bool, str]:
     """校验报修/服务诉求是否属于园区物业维保服务范围（如区分中央空调 vs 企业自购电脑/服务器）。"""
     text = f"{title} {description}"
-    excluded_keywords = ("办公电脑", "笔记本", "打印机", "自购服务器", "产线专机", "私有服务器")
+    excluded_keywords = ("办公电脑", "笔记本", "打印机", "自购服务器", "自建机房", "业务服务器", "产线专机", "私有服务器")
     for kw in excluded_keywords:
         if kw in text:
             return (

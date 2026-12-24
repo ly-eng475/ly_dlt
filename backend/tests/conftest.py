@@ -20,3 +20,5 @@ def _isolate_model_env_vars(monkeypatch: pytest.MonkeyPatch) -> None:
         "RERANKER_MODEL",
     ):
         monkeypatch.delenv(key, raising=False)
+    # 常规单元测试默认采用 lite 基准规模保持极速，专项扩容测试显式传 seed_scale="full"
+    monkeypatch.setenv("SEED_SCALE", "lite")

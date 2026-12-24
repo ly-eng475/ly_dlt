@@ -308,6 +308,14 @@ class ParkLLMClient:
             elif profile and profile.get("blocked"):
                 lines.append(f"- **权限提示**：{profile['error']}")
 
+            scope_rej = service.get("scope_rejected")
+            if scope_rej:
+                lines.append(
+                    f"- **非物业维保边界提示**：经核验企业档案（{scope_rej['company_name']} · {scope_rej['unit_code']}），"
+                    f"该报修事项**不属于园区物业标准免费维保范围**（{scope_rej['note']}）。"
+                    "系统已自动拦截并免于创建免费物业工单，建议由企业 IT/设备维保商处理，或联系园区企服中心协助对接第三方有偿服务。"
+                )
+
             tickets = service.get("ticket_status")
             if tickets and tickets.get("tickets"):
                 lines.append(f"- **关联服务工单进度（共 {tickets['count']} 条）**：")

@@ -72,6 +72,40 @@ export async function apiRequest<T>(path: string, init?: RequestInit): Promise<T
   return (await response.json()) as T;
 }
 
+export interface PagedResult<T> {
+  items: T[];
+  total: number;
+}
+
+export async function apiRequestPaged<T>(path: string, init?: RequestInit): Promise<PagedResult<T>> {
+  const token = getStoredToken();
+  const headers = new Headers(init?.headers ?? {});
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  if (!(init?.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const response = await fetch(path, { ...init, headers });
+  if (!response.ok) {
+    let detail = `请求失败 (${response.status})`;
+    try {
+      const data = (await response.json()) as { detail?: string };
+      if (data?.detail) {
+        detail = data.detail;
+      }
+    } catch {
+      // 保留默认状态说明
+    }
+    throw new Error(detail);
+  }
+  const items = (await response.json()) as T[];
+  const headerTotal = Number(response.headers.get('X-Total-Count'));
+  const total = Number.isFinite(headerTotal) && headerTotal > 0 ? headerTotal : items.length;
+  return { items, total };
+}
+
 // ---------- 系统状态与基础设施 ----------
 export const fetchHealth = () => apiRequest<HealthResponse>('/api/v1/health');
 export const fetchInfraHealth = () => apiRequest<InfraHealthResponse>('/api/v1/health/infra');
@@ -138,6 +172,9 @@ export const fetchUnits = (params?: {
   building_code?: string;
   status?: string;
   min_vacant_days?: number;
+  search?: string;
+  limit?: number;
+  offset?: number;
 }) => {
   const qs = new URLSearchParams();
   if (params?.building_code) qs.set('building_code', params.building_code);
@@ -145,21 +182,109 @@ export const fetchUnits = (params?: {
   if (params?.min_vacant_days !== undefined) {
     qs.set('min_vacant_days', String(params.min_vacant_days));
   }
+  if (params?.search) qs.set('search', params.search);
+  if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+  if (params?.offset !== undefined) qs.set('offset', String(params.offset));
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   return apiRequest<Unit[]>(`/api/v1/units${suffix}`);
 };
+export const fetchUnitsPaged = (params?: {
+  building_code?: string;
+  status?: string;
+  min_vacant_days?: number;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}) => {
+  const qs = new URLSearchParams();
+  if (params?.building_code) qs.set('building_code', params.building_code);
+  if (params?.status) qs.set('status', params.status);
+  if (params?.min_vacant_days !== undefined) {
+    qs.set('min_vacant_days', String(params.min_vacant_days));
+  }
+  if (params?.search) qs.set('search', params.search);
+  if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+  if (params?.offset !== undefined) qs.set('offset', String(params.offset));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequestPaged<Unit>(`/api/v1/units${suffix}`);
+};
 export const fetchLeads = () => apiRequest<Lead[]>('/api/v1/leads');
+export const fetchLeadsPaged = (params?: {
+  search?: string;
+  status?: string;
+  limit?: number;
+  offset?: number;
+}) => {
+  const qs = new URLSearchParams();
+  if (params?.search) qs.set('search', params.search);
+  if (params?.status) qs.set('status', params.status);
+  if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+  if (params?.offset !== undefined) qs.set('offset', String(params.offset));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequestPaged<Lead>(`/api/v1/leads${suffix}`);
+};
 export const fetchLeasingTasks = () =>
   apiRequest<LeasingFollowupTask[]>('/api/v1/leasing-tasks');
+export const fetchLeasingTasksPaged = (params?: {
+  search?: string;
+  limit?: number;
+  offset?: number;
+}) => {
+  const qs = new URLSearchParams();
+  if (params?.search) qs.set('search', params.search);
+  if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+  if (params?.offset !== undefined) qs.set('offset', String(params.offset));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequestPaged<LeasingFollowupTask>(`/api/v1/leasing-tasks${suffix}`);
+};
 export const fetchTenants = () => apiRequest<Tenant[]>('/api/v1/tenants');
+export const fetchTenantsPaged = (params?: {
+  search?: string;
+  industry?: string;
+  limit?: number;
+  offset?: number;
+}) => {
+  const qs = new URLSearchParams();
+  if (params?.search) qs.set('search', params.search);
+  if (params?.industry) qs.set('industry', params.industry);
+  if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+  if (params?.offset !== undefined) qs.set('offset', String(params.offset));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequestPaged<Tenant>(`/api/v1/tenants${suffix}`);
+};
 
 // ---------- 统一企业服务工单中心 ----------
-export const fetchServiceTickets = (params?: { ticket_type?: string; status?: string }) => {
+export const fetchServiceTickets = (params?: {
+  ticket_type?: string;
+  status?: string;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}) => {
   const qs = new URLSearchParams();
   if (params?.ticket_type) qs.set('ticket_type', params.ticket_type);
   if (params?.status) qs.set('status', params.status);
+  if (params?.search) qs.set('search', params.search);
+  if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+  if (params?.offset !== undefined) qs.set('offset', String(params.offset));
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   return apiRequest<ServiceTicket[]>(`/api/v1/tickets${suffix}`);
+};
+export const fetchServiceTicketsPaged = (params?: {
+  ticket_type?: string;
+  status?: string;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}) => {
+  const qs = new URLSearchParams();
+  if (params?.ticket_type) qs.set('ticket_type', params.ticket_type);
+  if (params?.status) qs.set('status', params.status);
+  if (params?.search) qs.set('search', params.search);
+  if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+  if (params?.offset !== undefined) qs.set('offset', String(params.offset));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiRequestPaged<ServiceTicket>(`/api/v1/tickets${suffix}`);
 };
 
 // ---------- 后台 CRUD、工单手工流转与批量导入导出 ----------

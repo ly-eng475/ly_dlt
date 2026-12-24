@@ -161,7 +161,7 @@ def create_app(
             init_db(engine)
             with session_factory() as session:
                 if resolved_settings.effective_auto_seed:
-                    seed_database(session)
+                    seed_database(session, scale=resolved_settings.seed_scale)
                 try:
                     rag_service.sync_all_policies(session)
                 except Exception as exc:
@@ -202,6 +202,7 @@ def create_app(
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Total-Count", "X-Request-ID"],
     )
 
     application.include_router(health_router)

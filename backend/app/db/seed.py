@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -43,8 +44,9 @@ DEFAULT_PROPERTY_EXCLUDED = [
 ]
 
 
-def seed_database(session: Session) -> dict[str, int]:
-    """幂等写入园区智营罗盘全量正式业务数据。"""
+def seed_database(session: Session, scale: str | None = None) -> dict[str, int]:
+    """幂等写入园区智营罗盘业务数据（lite=基准核心数据，full=简历级 12,316 条全量数据）。"""
+    effective_scale = (scale or os.getenv("SEED_SCALE", "full")).strip().lower()
     counts = {
         "buildings": 0,
         "units": 0,
@@ -753,4 +755,10 @@ def seed_database(session: Session) -> dict[str, int]:
             counts["leasing_tasks"] += 1
 
     session.commit()
+    if effective_scale == "full":
+        from app.db.seed_scale import seed_full_scale_expansion
+
+        extra = seed_full_scale_expansion(session)
+        for key, val in extra.items():
+            counts[key] = counts.get(key, 0) + val
     return counts

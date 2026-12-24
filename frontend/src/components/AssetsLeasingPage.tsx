@@ -4,6 +4,7 @@ import {
   ClipboardList,
   Download,
   Plus,
+  Search,
   Sparkles,
   Upload,
   Users,
@@ -14,28 +15,44 @@ import {
   createUnit,
   downloadAuthenticatedFile,
   fetchBuildings,
-  fetchLeads,
-  fetchLeasingTasks,
-  fetchUnits,
+  fetchLeadsPaged,
+  fetchLeasingTasksPaged,
+  fetchUnitsPaged,
   updateUnit,
 } from '../api/client';
 import type { Building, Lead, LeasingFollowupTask, Unit, UserInfo } from '../types/domain';
+import { PaginationBar } from './PaginationBar';
 import { useToast } from './ToastProvider';
 
 interface AssetsLeasingPageProps {
   currentUser: UserInfo | null;
 }
 
+const UNIT_PAGE_SIZE = 20;
+const LEAD_PAGE_SIZE = 18;
+const TASK_PAGE_SIZE = 20;
+
 export function AssetsLeasingPage({ currentUser }: AssetsLeasingPageProps) {
   const { pushToast } = useToast();
   const [subTab, setSubTab] = useState<'units' | 'leads' | 'tasks'>('units');
   const [buildings, setBuildings] = useState<Building[]>([]);
+
   const [units, setUnits] = useState<Unit[]>([]);
+  const [unitsTotal, setUnitsTotal] = useState(0);
+  const [unitsPage, setUnitsPage] = useState(1);
+
   const [leads, setLeads] = useState<Lead[]>([]);
+  const [leadsTotal, setLeadsTotal] = useState(0);
+  const [leadsPage, setLeadsPage] = useState(1);
+
   const [tasks, setTasks] = useState<LeasingFollowupTask[]>([]);
+  const [tasksTotal, setTasksTotal] = useState(0);
+  const [tasksPage, setTasksPage] = useState(1);
+
   const [buildingFilter, setBuildingFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [over30Only, setOver30Only] = useState(false);
+  const [searchText, setSearchText] = useState('');
 
   const [showAddUnit, setShowAddUnit] = useState(false);
   const [unitForm, setUnitForm] = useState({
@@ -67,36 +84,56 @@ export function AssetsLeasingPage({ currentUser }: AssetsLeasingPageProps) {
 
   async function loadAll() {
     try {
-      const [bList, uList] = await Promise.all([
+      const [bList, uPaged, lPaged, tPaged] = await Promise.all([
         fetchBuildings(),
-        fetchUnits({
+        fetchUnitsPaged({
           building_code: buildingFilter || undefined,
           status: statusFilter || undefined,
           min_vacant_days: over30Only ? 31 : undefined,
+          search: subTab === 'units' && searchText.trim() ? searchText.trim() : undefined,
+          limit: UNIT_PAGE_SIZE,
+          offset: (unitsPage - 1) * UNIT_PAGE_SIZE,
         }),
+        fetchLeadsPaged({
+          search: subTab === 'leads' && searchText.trim() ? searchText.trim() : undefined,
+          limit: LEAD_PAGE_SIZE,
+          offset: (leadsPage - 1) * LEAD_PAGE_SIZE,
+        }).catch(() => ({ items: [] as Lead[], total: 0 })),
+        fetchLeasingTasksPaged({
+          search: subTab === 'tasks' && searchText.trim() ? searchText.trim() : undefined,
+          limit: TASK_PAGE_SIZE,
+          offset: (tasksPage - 1) * TASK_PAGE_SIZE,
+        }).catch(() => ({ items: [] as LeasingFollowupTask[], total: 0 })),
       ]);
       setBuildings(bList);
-      setUnits(uList);
+      setUnits(uPaged.items);
+      setUnitsTotal(uPaged.total);
+      setLeads(lPaged.items);
+      setLeadsTotal(lPaged.total);
+      setTasks(tPaged.items);
+      setTasksTotal(tPaged.total);
       if (!unitForm.building_id && bList.length > 0) {
         setUnitForm((p) => ({ ...p, building_id: String(bList[0].id) }));
       }
     } catch {
       // 忽略瞬时错误
     }
-
-    try {
-      const [ldList, tList] = await Promise.all([fetchLeads(), fetchLeasingTasks()]);
-      setLeads(ldList);
-      setTasks(tList);
-    } catch {
-      // 忽略无权或瞬时错误
-    }
   }
 
   useEffect(() => {
     void loadAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentUser?.username, buildingFilter, statusFilter, over30Only]);
+  }, [
+    currentUser?.username,
+    subTab,
+    buildingFilter,
+    statusFilter,
+    over30Only,
+    searchText,
+    unitsPage,
+    leadsPage,
+    tasksPage,
+  ]);
 
   async function handleCreateUnit(e: React.FormEvent) {
     e.preventDefault();
@@ -174,13 +211,13 @@ export function AssetsLeasingPage({ currentUser }: AssetsLeasingPageProps) {
 
   return (
     <div className="space-y-5">
-      {/* 顶部工具栏：分段切换 + 筛选与操作 */}
+      {/* 顶部工具栏：分段切换 + 搜索筛选与操作 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="park-segmented">
           {[
-            { id: 'units', label: `空间单元资产`, count: units.length, icon: Building2 },
-            { id: 'leads', label: `招商企业需求`, count: leads.length, icon: Users },
-            { id: 'tasks', label: `招商跟进任务`, count: tasks.length, icon: ClipboardList },
+            { id: 'units', label: '空间单元资产', count: unitsTotal, icon: Building2 },
+            { id: 'leads', label: '招商企业需求', count: leadsTotal, icon: Users },
+            { id: 'tasks', label: '招商跟进任务', count: tasksTotal, icon: ClipboardList },
           ].map((item) => {
             const Icon = item.icon;
             const active = subTab === item.id;
@@ -188,7 +225,10 @@ export function AssetsLeasingPage({ currentUser }: AssetsLeasingPageProps) {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setSubTab(item.id as 'units' | 'leads' | 'tasks')}
+                onClick={() => {
+                  setSubTab(item.id as 'units' | 'leads' | 'tasks');
+                  setSearchText('');
+                }}
                 className={`park-segmented-btn ${
                   active ? 'park-segmented-btn-active' : 'park-segmented-btn-idle'
                 }`}
@@ -200,7 +240,7 @@ export function AssetsLeasingPage({ currentUser }: AssetsLeasingPageProps) {
                     active ? 'bg-blue-50 text-[#1E40AF]' : 'bg-slate-200/70 text-slate-600'
                   }`}
                 >
-                  {item.count}
+                  {item.count.toLocaleString()}
                 </span>
               </button>
             );
@@ -208,14 +248,38 @@ export function AssetsLeasingPage({ currentUser }: AssetsLeasingPageProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              value={searchText}
+              onChange={(e) => {
+                setSearchText(e.target.value);
+                setUnitsPage(1);
+                setLeadsPage(1);
+                setTasksPage(1);
+              }}
+              placeholder={
+                subTab === 'units'
+                  ? '搜索单元号 / 楼宇…'
+                  : subTab === 'leads'
+                    ? '搜索企业 / 行业…'
+                    : '搜索任务号 / 企业…'
+              }
+              className="park-input w-44 py-1.5 pl-8"
+            />
+          </div>
+
           {subTab === 'units' && (
             <>
               <select
                 value={buildingFilter}
-                onChange={(e) => setBuildingFilter(e.target.value)}
+                onChange={(e) => {
+                  setBuildingFilter(e.target.value);
+                  setUnitsPage(1);
+                }}
                 className="park-input py-1.5"
               >
-                <option value="">全部楼宇</option>
+                <option value="">全部楼宇 ({buildings.length})</option>
                 {buildings.map((b) => (
                   <option key={b.code} value={b.code}>
                     {b.code} · {b.name}
@@ -224,7 +288,10 @@ export function AssetsLeasingPage({ currentUser }: AssetsLeasingPageProps) {
               </select>
               <select
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setUnitsPage(1);
+                }}
                 className="park-input py-1.5"
               >
                 <option value="">全部状态</option>
@@ -236,7 +303,10 @@ export function AssetsLeasingPage({ currentUser }: AssetsLeasingPageProps) {
                 <input
                   type="checkbox"
                   checked={over30Only}
-                  onChange={(e) => setOver30Only(e.target.checked)}
+                  onChange={(e) => {
+                    setOver30Only(e.target.checked);
+                    setUnitsPage(1);
+                  }}
                   className="accent-amber-600"
                 />
                 空置超 30 天
@@ -504,47 +574,69 @@ export function AssetsLeasingPage({ currentUser }: AssetsLeasingPageProps) {
               </tbody>
             </table>
           </div>
+          <PaginationBar
+            total={unitsTotal}
+            page={unitsPage}
+            pageSize={UNIT_PAGE_SIZE}
+            onPageChange={setUnitsPage}
+          />
         </div>
       )}
 
       {/* 招商企业需求卡片网格 */}
       {subTab === 'leads' && (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {leads.map((ld) => (
-            <div key={ld.id} className="park-card-hover p-5">
-              <div className="flex items-start justify-between gap-2">
-                <h4 className="text-sm font-semibold text-slate-900">{ld.company_name}</h4>
-                <span className="park-badge shrink-0 bg-blue-50 text-[#1E40AF]">
-                  {ld.industry}
-                </span>
-              </div>
-              <div className="park-num mt-3.5 grid grid-cols-2 gap-2 rounded-lg bg-slate-50/90 p-3 text-xs">
-                <div>
-                  <span className="text-[11px] text-slate-400">需求面积</span>
-                  <div className="mt-0.5 font-semibold text-slate-800">{ld.required_area_sqm} ㎡</div>
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {leads.map((ld) => (
+              <div key={ld.id} className="park-card-hover p-5">
+                <div className="flex items-start justify-between gap-2">
+                  <h4 className="truncate text-sm font-semibold text-slate-900">
+                    {ld.company_name}
+                  </h4>
+                  <span className="park-badge shrink-0 bg-blue-50 text-[#1E40AF]">
+                    {ld.industry}
+                  </span>
                 </div>
-                <div>
-                  <span className="text-[11px] text-slate-400">单价预算</span>
-                  <div className="mt-0.5 font-semibold text-slate-800">¥{ld.budget_per_sqm}/㎡</div>
-                </div>
-                <div>
-                  <span className="text-[11px] text-slate-400">拟签租期</span>
-                  <div className="mt-0.5 font-semibold text-slate-800">
-                    {ld.desired_lease_months} 个月
+                <div className="park-num mt-3.5 grid grid-cols-2 gap-2 rounded-lg bg-slate-50/90 p-3 text-xs">
+                  <div>
+                    <span className="text-[11px] text-slate-400">需求面积</span>
+                    <div className="mt-0.5 font-semibold text-slate-800">
+                      {ld.required_area_sqm} ㎡
+                    </div>
+                  </div>
+                  <div>
+                    <span className="text-[11px] text-slate-400">单价预算</span>
+                    <div className="mt-0.5 font-semibold text-slate-800">
+                      ¥{ld.budget_per_sqm}/㎡
+                    </div>
+                  </div>
+                  <div>
+                    <span className="text-[11px] text-slate-400">拟签租期</span>
+                    <div className="mt-0.5 font-semibold text-slate-800">
+                      {ld.desired_lease_months} 个月
+                    </div>
+                  </div>
+                  <div>
+                    <span className="text-[11px] text-slate-400">团队规模</span>
+                    <div className="mt-0.5 font-semibold text-slate-800">{ld.headcount} 人</div>
                   </div>
                 </div>
-                <div>
-                  <span className="text-[11px] text-slate-400">团队规模</span>
-                  <div className="mt-0.5 font-semibold text-slate-800">{ld.headcount} 人</div>
-                </div>
+                {ld.special_requirements && (
+                  <p className="mt-3 line-clamp-2 text-[11.5px] leading-relaxed text-slate-500">
+                    {ld.special_requirements}
+                  </p>
+                )}
               </div>
-              {ld.special_requirements && (
-                <p className="mt-3 line-clamp-2 text-[11.5px] leading-relaxed text-slate-500">
-                  {ld.special_requirements}
-                </p>
-              )}
-            </div>
-          ))}
+            ))}
+          </div>
+          <div className="park-card overflow-hidden">
+            <PaginationBar
+              total={leadsTotal}
+              page={leadsPage}
+              pageSize={LEAD_PAGE_SIZE}
+              onPageChange={setLeadsPage}
+            />
+          </div>
         </div>
       )}
 
@@ -588,6 +680,12 @@ export function AssetsLeasingPage({ currentUser }: AssetsLeasingPageProps) {
               </tbody>
             </table>
           </div>
+          <PaginationBar
+            total={tasksTotal}
+            page={tasksPage}
+            pageSize={TASK_PAGE_SIZE}
+            onPageChange={setTasksPage}
+          />
         </div>
       )}
     </div>

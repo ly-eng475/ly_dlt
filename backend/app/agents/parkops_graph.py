@@ -42,6 +42,7 @@ _EMERGENCY_KEYWORDS: tuple[str, ...] = (
     "燃气泄漏",
     "煤气泄漏",
     "电梯困人",
+    "困人",
     "关在电梯",
     "困在电梯",
     "触电",
@@ -169,10 +170,19 @@ def _parse_intent_and_agents(message: str, session_ctx: dict[str, Any]) -> tuple
     if area_match:
         intent["required_area_sqm"] = float(area_match.group(1))
 
-    for cname in ("星云科技", "星云智联", "领航智算", "擎天精密机器人", "华芯微电子", "云枢数据", "科锐光电", "深瞳视觉"):
+    for cname in ("星云科技", "星云智联", "领航智算", "擎天精密机器人", "擎天精密", "华芯微电子", "微澜生物", "云枢数据", "科锐光电", "深瞳视觉"):
         if cname in text:
             intent["company_name"] = cname
             break
+    if "company_name" not in intent:
+        dyn_comp = re.search(
+            r"(?:给|为|替|帮|代)([\u4e00-\u9fa5A-Za-z0-9]{2,14}?)(?:筛房|找房|匹配|选址|推荐|算|测算|登记|报修)",
+            text,
+        )
+        if dyn_comp:
+            cand_comp = dyn_comp.group(1)
+            if cand_comp not in ("我", "我们", "咱们", "企业", "园区", "客户", "在园企业"):
+                intent["company_name"] = cand_comp
     if "company_name" not in intent and session_ctx.get("last_company_name"):
         intent["context_company_name"] = session_ctx["last_company_name"]
 
@@ -182,26 +192,60 @@ def _parse_intent_and_agents(message: str, session_ctx: dict[str, Any]) -> tuple
             break
 
     # 1. 判定是否需要 ParkInsightAgent（经营分析）
-    insight_kws = ("出租率", "空置率", "经营", "KPI", "kpi", "企业分布", "行业分布", "空置超", "楼宇占用", "月度营收")
+    insight_kws = (
+        "出租率",
+        "空置率",
+        "经营",
+        "KPI",
+        "kpi",
+        "企业分布",
+        "行业分布",
+        "行业占比",
+        "各行业",
+        "多少家",
+        "企业数量",
+        "空置超",
+        "楼宇占用",
+        "月度营收",
+    )
     if any(k in text for k in insight_kws):
         agents.append("ParkInsightAgent")
         intent["need_kpis"] = True
         if any(k in text for k in ("空置", "楼宇", "出租率")):
             intent["need_occupancy"] = True
-        if any(k in text for k in ("分布", "行业", "企业数", "结构")):
+        if any(k in text for k in ("分布", "行业", "企业数", "多少家", "占比", "结构")):
             intent["need_distribution"] = True
 
     # 2. 判定是否需要 AssetDecisionAgent（招商匹配与多轮追问续算）
-    asset_kws = ("筛房", "找房", "空置房", "空房", "空置空间", "空间匹配", "配企业", "匹配", "算租金", "租金测算", "租赁方案", "招商线索", "跟进任务", "回访任务", "适合科技企业")
+    asset_kws = (
+        "筛房",
+        "找房",
+        "选址",
+        "房源",
+        "空着",
+        "空置房",
+        "空房",
+        "空置空间",
+        "空间匹配",
+        "配企业",
+        "匹配",
+        "算租金",
+        "租金测算",
+        "租赁方案",
+        "招商线索",
+        "跟进任务",
+        "回访任务",
+        "适合科技企业",
+    )
     followup_lease_ask = bool(
         session_ctx.get("last_unit_code")
         and (intent.get("lease_months") or any(k in text for k in ("这套", "刚才", "那套", "免租", "重新算")))
     )
     if any(k in text for k in asset_kws) or followup_lease_ask:
         agents.append("AssetDecisionAgent")
-        if any(k in text for k in ("空置", "空房", "空间")):
+        if any(k in text for k in ("空置", "空着", "空房", "房源", "空间")):
             intent["need_vacant_spaces"] = True
-        if any(k in text for k in ("筛房", "匹配", "找房", "配企业", "星云科技")):
+        if any(k in text for k in ("筛房", "匹配", "找房", "选址", "配企业", "星云科技")):
             intent["need_match"] = True
         if any(k in text for k in ("租金", "测算", "方案", "3年", "三年")) or followup_lease_ask:
             intent["need_lease_plan"] = True
@@ -209,12 +253,60 @@ def _parse_intent_and_agents(message: str, session_ctx: dict[str, Any]) -> tuple
             intent["write_action"] = "create_leasing_followup_task"
 
     # 3. 判定是否需要 EnterpriseServiceAgent（政策 RAG / 档案 / 统一工单）
-    policy_kws = ("政策", "补贴", "扶持", "人才奖励", "底价", "规范", "SOP", "指南", "优惠", "火星", "流片", "过渡期")
-    ticket_create_kws = ("报修", "不制冷", "故障", "跳闸", "异响", "漏水", "申请补贴", "政策申请", "提交工单", "提工单", "申请门禁", "预约路演厅", "办公电脑")
+    policy_kws = (
+        "政策",
+        "补贴",
+        "扶持",
+        "人才奖励",
+        "人才公寓",
+        "底价",
+        "规范",
+        "SOP",
+        "指南",
+        "优惠",
+        "火星",
+        "流片",
+        "算力券",
+        "过渡期",
+        "二次装修",
+        "租金能补",
+        "物业平时管不管",
+    )
+    ticket_create_kws = (
+        "报修",
+        "不制冷",
+        "故障",
+        "跳闸",
+        "异响",
+        "漏水",
+        "申请补贴",
+        "政策申请",
+        "提交工单",
+        "提工单",
+        "申请门禁",
+        "预约路演厅",
+        "办公电脑",
+        "笔记本电脑",
+        "打印机",
+        "自建机房",
+    )
+    explicit_create_verbs = ("登记", "提交", "新建", "创建", "发起", "帮我报修", "申请报修", "代")
     dispatch_kws = ("派单", "指派给", "派给")
     close_kws = ("关单", "关闭工单", "结案")
     update_status_kws = ("开始处理", "设为处理中", "标记已解决", "已修复", "处理完成")
-    ticket_query_kws = ("工单进度", "查工单", "我的工单", "工单状态")
+    ticket_query_kws = (
+        "工单进度",
+        "查工单",
+        "我的工单",
+        "工单状态",
+        "工单进展",
+        "进展到哪一步",
+        "哪一步",
+        "办理状态",
+        "工单有哪些",
+        "待派单的",
+        "查一下工单",
+    )
     profile_kws = ("企业档案", "我司档案", "承租单元", "维保范围")
 
     need_service = any(
@@ -227,19 +319,24 @@ def _parse_intent_and_agents(message: str, session_ctx: dict[str, Any]) -> tuple
             intent["need_policy_rag"] = True
         if any(k in text for k in profile_kws):
             intent["need_profile"] = True
-        if any(k in text for k in ticket_query_kws):
+        is_ticket_query = any(k in text for k in ticket_query_kws)
+        if is_ticket_query:
             intent["need_ticket_status"] = True
 
-        # 精确区分写操作意图
+        # 精确区分写操作意图：纯查询工单进度/状态时，绝不误触发创建工单 HITL
         if any(k in text for k in close_kws):
             intent["write_action"] = "close_ticket"
-        elif any(k in text for k in dispatch_kws):
+        elif any(k in text for k in dispatch_kws) and not is_ticket_query:
             intent["write_action"] = "assign_ticket"
         elif any(k in text for k in update_status_kws):
             intent["direct_status_update"] = "resolved" if any(k in text for k in ("已解决", "已修复", "处理完成")) else "in_progress"
-        elif any(k in text for k in ticket_create_kws):
+        elif (
+            any(k in text for k in ticket_create_kws)
+            and not (is_ticket_query and not any(v in text for v in explicit_create_verbs))
+            and not any(k in text for k in ("管不管", "是否负责", "维保范围"))
+        ):
             intent["write_action"] = "create_service_ticket"
-            if any(k in text for k in ("报修", "不制冷", "故障", "跳闸", "异响", "办公电脑")):
+            if any(k in text for k in ("报修", "不制冷", "故障", "跳闸", "异响", "办公电脑", "笔记本电脑", "打印机", "自建机房")):
                 intent["ticket_type"] = "repair_request"
             elif any(k in text for k in ("政策", "补贴")):
                 intent["ticket_type"] = "policy_application"
@@ -575,22 +672,30 @@ def build_parkops_graph(checkpointer: Any, rt: ParkOpsRuntime) -> Any:
                         else db.scalar(select(Tenant).where(Tenant.company_name.contains(comp_name)))
                     )
                     in_scope, scope_note = verify_service_scope(state["user_message"], state["user_message"][:40], t_obj)
-                pending_write = {
-                    "agent": "EnterpriseServiceAgent",
-                    "tool_name": "create_service_ticket",
-                    "action_label": _ACTION_LABELS["create_service_ticket"],
-                    "scope_verification": {"verified_in_scope": in_scope, "note": scope_note},
-                    "arguments": {
-                        "ticket_type": t_type,
+                if t_type == "repair_request" and not in_scope:
+                    agent3_data["scope_rejected"] = {
+                        "verified_in_scope": False,
                         "company_name": comp_name,
                         "unit_code": u_code,
-                        "category": cat,
-                        "title": f"{u_code} {state['user_message'][:40]}".strip(),
-                        "description": state["user_message"],
-                        "priority": "high" if any(k in state["user_message"] for k in ("跳闸", "不制冷", "紧急")) else "medium",
-                        "idempotency_key": f"idem-{thread_id}-tk-{uuid.uuid4().hex[:6]}",
-                    },
-                }
+                        "note": scope_note,
+                    }
+                else:
+                    pending_write = {
+                        "agent": "EnterpriseServiceAgent",
+                        "tool_name": "create_service_ticket",
+                        "action_label": _ACTION_LABELS["create_service_ticket"],
+                        "scope_verification": {"verified_in_scope": in_scope, "note": scope_note},
+                        "arguments": {
+                            "ticket_type": t_type,
+                            "company_name": comp_name,
+                            "unit_code": u_code,
+                            "category": cat,
+                            "title": f"{u_code} {state['user_message'][:40]}".strip(),
+                            "description": state["user_message"],
+                            "priority": "high" if any(k in state["user_message"] for k in ("跳闸", "不制冷", "紧急")) else "medium",
+                            "idempotency_key": f"idem-{thread_id}-tk-{uuid.uuid4().hex[:6]}",
+                        },
+                    }
             elif wa == "assign_ticket":
                 tno = intent.get("ticket_no") or intent.get("context_ticket_no")
                 if not tno:

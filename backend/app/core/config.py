@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     # 生产安全与限流开关（本地开发默认便捷启动，APP_ENV=production 强制收紧）
     enable_dev_role_switch: bool = True
     auto_seed: bool | None = None
+    seed_scale: Literal["full", "lite"] = "full"
     rate_limit_login_per_min: int = 12
     rate_limit_chat_per_min: int = 40
     alert_webhook_url: str = ""
