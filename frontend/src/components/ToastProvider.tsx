@@ -35,30 +35,38 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   return (
     <ToastContext.Provider value={{ pushToast }}>
       {children}
-      <div className="pointer-events-none fixed right-5 top-5 z-50 flex flex-col gap-2">
+      <div className="pointer-events-none fixed right-5 top-5 z-50 flex flex-col gap-2.5">
         {items.map((item) => (
           <div
             key={item.id}
-            className={`pointer-events-auto flex max-w-sm items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-lg backdrop-blur-xs ${
+            role="status"
+            className={`pointer-events-auto flex max-w-sm items-center gap-2.5 rounded-xl border bg-white/95 px-4 py-3 text-xs font-medium shadow-[0_8px_24px_rgba(15,23,42,0.12)] backdrop-blur-sm transition-all ${
               item.variant === 'error'
-                ? 'border-rose-200 bg-white text-rose-700'
+                ? 'border-rose-200/90 text-rose-800'
                 : item.variant === 'info'
-                  ? 'border-indigo-200 bg-white text-indigo-800'
-                  : 'border-emerald-200 bg-white text-emerald-800'
+                  ? 'border-blue-200/90 text-[#1E3A8A]'
+                  : 'border-emerald-200/90 text-emerald-900'
             }`}
           >
             {item.variant === 'error' ? (
-              <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" />
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-rose-50 text-rose-600">
+                <AlertCircle className="h-3.5 w-3.5" />
+              </span>
             ) : item.variant === 'info' ? (
-              <Info className="h-4 w-4 shrink-0 text-indigo-500" />
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-50 text-[#1E40AF]">
+                <Info className="h-3.5 w-3.5" />
+              </span>
             ) : (
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+              </span>
             )}
             <span className="flex-1 leading-snug">{item.message}</span>
             <button
               type="button"
+              aria-label="关闭通知"
               onClick={() => setItems((prev) => prev.filter((t) => t.id !== item.id))}
-              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              className="rounded-md p-0.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600"
             >
               <X className="h-3.5 w-3.5" />
             </button>

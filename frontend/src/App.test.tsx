@@ -350,4 +350,24 @@ describe('园区智营罗盘 · 商业级智慧园区工作台', () => {
     fireEvent.click(await screen.findByRole('button', { name: /一键测试模型连通性/ }));
     expect(await screen.findByText(/实时连通性探测结果/)).toBeInTheDocument();
   });
+
+  it('支持主侧边栏收起展开与智能协同助手历史会话栏折叠切换', async () => {
+    window.localStorage.setItem('parkops_access_token', 'tok-admin');
+    render(<App />);
+    await screen.findByText('70%');
+
+    // 侧边栏支持收起与展开
+    fireEvent.click(screen.getByRole('button', { name: '收起导航栏' }));
+    expect(screen.getByRole('button', { name: '展开导航栏' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '展开导航栏' }));
+    expect(screen.getByRole('button', { name: '收起导航栏' })).toBeInTheDocument();
+
+    // 进入智能协同助手，验证历史记录栏折叠与展开
+    fireEvent.click(screen.getAllByRole('button', { name: /智能协同助手/ })[0]);
+    expect(await screen.findByText(/最近协同记录/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '收起会话列表' }));
+    expect(screen.queryByText(/最近协同记录/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '展开会话列表' }));
+    expect(await screen.findByText(/最近协同记录/)).toBeInTheDocument();
+  });
 });

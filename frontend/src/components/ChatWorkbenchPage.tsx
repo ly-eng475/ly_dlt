@@ -1,14 +1,22 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Bot,
+  ArrowUp,
+  ArrowUpRight,
+  BarChart3,
+  BookOpen,
+  Building2,
   CheckCircle2,
   ClipboardCheck,
+  Compass,
   Edit3,
   MessageSquarePlus,
-  Send,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PhoneCall,
   ShieldAlert,
   Sparkles,
+  Wrench,
   XCircle,
 } from 'lucide-react';
 import {
@@ -33,18 +41,26 @@ const STAFF_SUGGESTIONS = [
   {
     title: '园区经营与空置态势',
     prompt: '帮我分析目前园区整体出租率、空置超30天空间及企业行业分布',
+    icon: BarChart3,
+    tag: '经营洞察',
   },
   {
     title: '客户选址匹配与租金测算',
     prompt: '给星云科技筛房、算3年租金方案，并建明天回访任务',
+    icon: Building2,
+    tag: '招商决策',
   },
   {
     title: '科技空间与扶持政策联查',
     prompt: '帮我查空置超过30天适合科技企业的空间、对应潜在企业匹配以及最新扶持政策',
+    icon: BookOpen,
+    tag: '联合检索',
   },
   {
     title: '代企业登记报修或工单派发',
     prompt: '代星云智联登记 B2-305 中央空调不制冷故障报修工单',
+    icon: Wrench,
+    tag: '企服工单',
   },
 ];
 
@@ -76,6 +92,7 @@ export function ChatWorkbenchPage({
   const { pushToast } = useToast();
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeSession, setActiveSession] = useState<ChatSession | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(true);
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
   const [deciding, setDeciding] = useState(false);
@@ -84,6 +101,7 @@ export function ChatWorkbenchPage({
   const [editMode, setEditMode] = useState(false);
   const [draftFields, setDraftFields] = useState<Record<string, string>>({});
   const [decisionComment, setDecisionComment] = useState('');
+  const bottomAnchorRef = useRef<HTMLDivElement>(null);
 
   const suggestions = STAFF_SUGGESTIONS;
 
@@ -140,6 +158,13 @@ export function ChatWorkbenchPage({
       setDecisionComment('');
     }
   }, [activeSession?.thread_id, activeSession?.pending_hitl?.modify_round, activeSession?.status]);
+
+  useEffect(() => {
+    const el = bottomAnchorRef.current;
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [activeSession?.messages.length, streamingText, activeSession?.status]);
 
   async function handleSend(promptOverride?: string, startFresh = false) {
     const text = (promptOverride ?? inputText).trim();
@@ -275,232 +300,316 @@ export function ChatWorkbenchPage({
   }, [pending, currentUser]);
 
   return (
-    <div className="grid h-[calc(100vh-116px)] min-h-[600px] grid-cols-1 gap-4 lg:grid-cols-12">
-      {/* 左侧简洁历史会话列表 */}
-      <aside className="flex flex-col rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-2xs lg:col-span-3">
-        <button
-          type="button"
-          onClick={() => setActiveSession(null)}
-          className="mb-3 flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2.5 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-indigo-700"
-        >
-          <MessageSquarePlus className="h-4 w-4" />
-          开启新对话
-        </button>
+    <div className="park-card flex h-[calc(100vh-106px)] min-h-[600px] overflow-hidden">
+      {/* 左侧可折叠历史会话栏 */}
+      {historyOpen && (
+        <aside className="hidden w-[264px] shrink-0 flex-col border-r border-slate-200/80 bg-[#F8FAFC] md:flex">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-200/70 px-3.5 py-3">
+            <button
+              type="button"
+              onClick={() => setActiveSession(null)}
+              className="park-btn-primary flex-1 py-2"
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5" />
+              开启新对话
+            </button>
+            <button
+              type="button"
+              title="收起会话列表"
+              aria-label="收起会话列表"
+              onClick={() => setHistoryOpen(false)}
+              className="rounded-lg border border-slate-200/80 bg-white p-2 text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-800"
+            >
+              <PanelLeftClose className="h-3.5 w-3.5" />
+            </button>
+          </div>
 
-        <div className="mb-2 px-1 text-[11px] font-medium text-slate-400">最近协同记录</div>
+          <div className="px-4 pb-1.5 pt-3 text-[11px] font-medium text-slate-400">
+            最近协同记录（{sessions.length}）
+          </div>
 
-        <div className="flex-1 space-y-1 overflow-y-auto pr-0.5">
-          {sessions.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-200 px-3 py-8 text-center text-xs text-slate-400">
-              暂无历史对话，可在右侧直接提问
-            </div>
-          ) : (
-            sessions.map((sess) => {
-              const selected = activeSession?.thread_id === sess.thread_id;
-              return (
+          <div className="flex-1 space-y-1 overflow-y-auto px-2.5 pb-3">
+            {sessions.length === 0 ? (
+              <div className="mx-1 mt-2 rounded-xl border border-dashed border-slate-200 bg-white/60 px-3 py-8 text-center text-xs text-slate-400">
+                暂无历史对话，在右侧直接提问即可开始
+              </div>
+            ) : (
+              sessions.map((sess) => {
+                const selected = activeSession?.thread_id === sess.thread_id;
+                return (
+                  <button
+                    key={sess.thread_id}
+                    type="button"
+                    onClick={() => setActiveSession(sess)}
+                    className={`group w-full rounded-lg px-3 py-2.5 text-left transition-all ${
+                      selected
+                        ? 'bg-white text-slate-900 shadow-[0_1px_3px_rgba(15,23,42,0.06)] ring-1 ring-slate-200/90'
+                        : 'text-slate-600 hover:bg-white/70 hover:text-slate-900'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          sess.status === 'waiting_hitl'
+                            ? 'bg-amber-500'
+                            : sess.status === 'emergency'
+                              ? 'bg-rose-500'
+                              : selected
+                                ? 'bg-[#1E40AF]'
+                                : 'bg-slate-300'
+                        }`}
+                      />
+                      <span className="flex-1 truncate text-xs font-medium">{sess.title}</span>
+                      {sess.status === 'waiting_hitl' && (
+                        <span className="shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                          待确认
+                        </span>
+                      )}
+                      {sess.status === 'emergency' && (
+                        <span className="shrink-0 rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                          应急
+                        </span>
+                      )}
+                    </div>
+                    <div className="park-num mt-1 pl-3.5 text-[10.5px] text-slate-400">
+                      {sess.updated_at ? sess.updated_at.slice(5, 16).replace('T', ' ') : ''}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </aside>
+      )}
+
+      {/* 右侧聚焦文档流协同主区 */}
+      <section className="flex min-w-0 flex-1 flex-col bg-white">
+        {/* 极简轻顶栏 */}
+        <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-slate-100 px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            {!historyOpen && (
+              <div className="flex items-center gap-1.5">
                 <button
-                  key={sess.thread_id}
                   type="button"
-                  onClick={() => setActiveSession(sess)}
-                  className={`w-full rounded-xl px-3 py-2.5 text-left transition-colors ${
-                    selected
-                      ? 'bg-indigo-50/90 text-indigo-950'
-                      : 'text-slate-700 hover:bg-slate-50'
-                  }`}
+                  title="展开会话列表"
+                  aria-label="展开会话列表"
+                  onClick={() => setHistoryOpen(true)}
+                  className="rounded-lg border border-slate-200/80 bg-white p-1.5 text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-800"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-xs font-medium">{sess.title}</span>
-                    {sess.status === 'waiting_hitl' && (
-                      <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                        待确认
-                      </span>
-                    )}
-                    {sess.status === 'emergency' && (
-                      <span className="shrink-0 rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
-                        应急
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-1 text-[10px] text-slate-400">
-                    {sess.updated_at ? sess.updated_at.slice(5, 16).replace('T', ' ') : ''}
-                  </div>
+                  <PanelLeftOpen className="h-3.5 w-3.5" />
                 </button>
-              );
-            })
-          )}
-        </div>
-      </aside>
+                <button
+                  type="button"
+                  onClick={() => setActiveSession(null)}
+                  className="park-btn-secondary py-1 text-[11.5px]"
+                >
+                  <MessageSquarePlus className="h-3.5 w-3.5" />
+                  新对话
+                </button>
+              </div>
+            )}
+            <div className="truncate text-[13px] font-semibold text-slate-800">
+              {activeSession ? activeSession.title : '智能协同工作台'}
+            </div>
+          </div>
 
-      {/* 右侧主协同对话区 */}
-      <section className="flex flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-2xs lg:col-span-9">
-        {/* 极简会话顶栏 */}
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
-              <Bot className="h-4 w-4" />
-            </div>
-            <div>
-              <div className="text-xs font-semibold text-slate-900">
-                {activeSession ? activeSession.title : '园区智能协同助手'}
-              </div>
-              <div className="text-[11px] text-slate-400">
-                支持实时查数、选址测算、政策检索及工单线上办理 · 24h 应急值班：{emergencyHotline}
-              </div>
-            </div>
+          <div className="hidden items-center gap-1.5 rounded-full border border-slate-200/80 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-500 sm:inline-flex">
+            <PhoneCall className="h-3 w-3 text-rose-500" />
+            <span>24h 应急值班：</span>
+            <span className="park-num font-semibold text-slate-700">{emergencyHotline}</span>
           </div>
         </div>
 
-        {/* 对话内容流 */}
-        <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
+        {/* 聚焦阅读流内容区 */}
+        <div className="flex-1 overflow-y-auto px-5 py-6 sm:px-8">
           {!activeSession || activeSession.messages.length === 0 ? (
-            <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
-                <Sparkles className="h-6 w-6" />
+            <div className="mx-auto flex h-full max-w-2xl flex-col items-center justify-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0B1120] text-white shadow-[0_6px_18px_rgba(15,23,42,0.18)]">
+                <Compass className="h-6 w-6" />
               </div>
-              <h2 className="mt-4 text-base font-semibold text-slate-900">
+              <h2 className="mt-4 text-lg font-semibold tracking-tight text-slate-900">
                 您好，{currentUser?.display_name}，今天需要处理哪些园区事务？
               </h2>
-              <p className="mt-1.5 text-xs text-slate-500">
-                可直接输入自然语言需求，系统将自动关联园区实时资产台账、现行政策库与工单服务体系为您办理。
+              <p className="mt-1.5 max-w-lg text-center text-xs leading-relaxed text-slate-500">
+                直接输入自然语言指令，助手将自动调取实时房源与企业台账、现行政策库及工单系统，并在涉及写操作时生成结构化核准单。
               </p>
 
-              <div className="mt-6 grid w-full grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {suggestions.map((item) => (
-                  <button
-                    key={item.title}
-                    type="button"
-                    disabled={sending}
-                    onClick={() => void handleSend(item.prompt, true)}
-                    className="rounded-xl border border-slate-200 bg-slate-50/50 p-3.5 text-left transition-all hover:border-indigo-300 hover:bg-indigo-50/40"
-                  >
-                    <div className="text-xs font-semibold text-slate-900">{item.title}</div>
-                    <div className="mt-1 line-clamp-2 text-[11px] text-slate-500">
-                      {item.prompt}
-                    </div>
-                  </button>
-                ))}
+              <div className="mt-7 grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
+                {suggestions.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.title}
+                      type="button"
+                      disabled={sending}
+                      onClick={() => void handleSend(item.prompt, true)}
+                      className="group flex flex-col justify-between rounded-xl border border-slate-200/90 bg-slate-50/50 p-4 text-left transition-all duration-150 hover:border-blue-300 hover:bg-white hover:shadow-[0_4px_14px_rgba(30,64,175,0.07)]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-50 text-[#1E40AF] transition-colors group-hover:bg-[#1E40AF] group-hover:text-white">
+                            <Icon className="h-3.5 w-3.5" />
+                          </span>
+                          <span className="text-xs font-semibold text-slate-900">{item.title}</span>
+                        </div>
+                        <ArrowUpRight className="h-3.5 w-3.5 text-slate-300 transition-colors group-hover:text-[#1E40AF]" />
+                      </div>
+                      <p className="mt-2.5 line-clamp-2 text-[11.5px] leading-relaxed text-slate-500">
+                        {item.prompt}
+                      </p>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           ) : (
-            <div className="mx-auto max-w-3xl space-y-4">
+            <div className="mx-auto max-w-3xl space-y-6 pb-4">
               {activeSession.messages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                >
+                <div key={msg.id}>
                   {msg.role === 'user' ? (
-                    <div className="max-w-[80%] rounded-2xl rounded-tr-sm bg-indigo-600 px-4 py-2.5 text-[13px] leading-relaxed text-white shadow-2xs">
-                      {msg.content}
+                    <div className="flex justify-end">
+                      <div className="max-w-[82%] rounded-2xl rounded-tr-sm bg-[#1E40AF] px-4 py-2.5 text-[13.5px] leading-relaxed text-white shadow-[0_2px_8px_rgba(30,64,175,0.2)]">
+                        {msg.content}
+                      </div>
+                    </div>
+                  ) : msg.is_emergency ? (
+                    <div className="relative overflow-hidden rounded-xl border border-rose-200 bg-rose-50/70 py-4 pl-5 pr-5">
+                      <span className="absolute inset-y-0 left-0 w-1 bg-rose-600" />
+                      <div className="mb-2 flex items-center gap-2 text-xs font-bold text-rose-700">
+                        <AlertTriangle className="h-4 w-4" />
+                        安全应急直通提示
+                      </div>
+                      <MarkdownMessage content={msg.content} />
                     </div>
                   ) : (
-                    <div
-                      className={`w-full rounded-2xl border px-5 py-4 ${
-                        msg.is_emergency
-                          ? 'border-rose-200 bg-rose-50/80'
-                          : 'border-slate-200/80 bg-slate-50/60'
-                      }`}
-                    >
-                      {msg.is_emergency && (
-                        <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-rose-700">
-                          <AlertTriangle className="h-4 w-4" />
-                          安全应急直通提示
-                        </div>
-                      )}
-                      <MarkdownMessage content={msg.content} />
+                    /* 干净聚焦文档流（无笨重边框外盒） */
+                    <div className="flex items-start gap-3.5">
+                      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-blue-200/80 bg-blue-50 text-[#1E40AF]">
+                        <Compass className="h-3.5 w-3.5" />
+                      </div>
+                      <div className="min-w-0 flex-1 pt-0.5">
+                        <MarkdownMessage content={msg.content} />
+                      </div>
                     </div>
                   )}
                 </div>
               ))}
 
-              {/* 流式生成中气泡 */}
+              {/* 流式生成中状态 */}
               {sending && (
-                <div className="w-full rounded-2xl border border-indigo-200/80 bg-indigo-50/30 px-5 py-4">
-                  <div className="mb-2 flex items-center gap-2 text-xs font-medium text-indigo-600">
+                <div className="flex items-start gap-3.5">
+                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-[#1E40AF]">
                     <Sparkles className="h-3.5 w-3.5 animate-pulse" />
-                    <span>{statusHint || '正在生成答复…'}</span>
                   </div>
-                  {streamingText ? (
-                    <MarkdownMessage content={streamingText} />
-                  ) : (
-                    <div className="space-y-2 py-1">
-                      <div className="h-3 w-3/4 animate-pulse rounded bg-indigo-100" />
-                      <div className="h-3 w-1/2 animate-pulse rounded bg-indigo-100" />
+                  <div className="min-w-0 flex-1 pt-0.5">
+                    <div className="mb-2 flex items-center gap-2 text-xs font-medium text-[#1E40AF]">
+                      <span>{statusHint || '正在生成答复…'}</span>
                     </div>
-                  )}
+                    {streamingText ? (
+                      <MarkdownMessage content={streamingText} />
+                    ) : (
+                      <div className="space-y-2.5 py-1">
+                        <div className="h-3 w-4/5 animate-pulse rounded-full bg-slate-100" />
+                        <div className="h-3 w-3/5 animate-pulse rounded-full bg-slate-100" />
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
-              {/* 业务化待确认/审批单据卡片 */}
+              {/* 结构化企业审批单卡片（HITL） */}
               {pending && (
-                <div className="rounded-2xl border border-amber-200 bg-amber-50/40 p-5 shadow-2xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                <div className="relative overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-[0_6px_22px_rgba(15,23,42,0.06)]">
+                  <span
+                    className={`absolute inset-y-0 left-0 w-1 ${
+                      pending.risk_level === 'L2' ? 'bg-rose-600' : 'bg-[#D97706]'
+                    }`}
+                  />
+
+                  {/* 审批单头部 */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 py-3.5 pl-5 pr-5">
+                    <div className="flex items-center gap-2.5">
                       {pending.risk_level === 'L2' ? (
-                        <ShieldAlert className="h-4 w-4 text-rose-600" />
+                        <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-rose-50 text-rose-600">
+                          <ShieldAlert className="h-4 w-4" />
+                        </span>
                       ) : (
-                        <ClipboardCheck className="h-4 w-4 text-amber-600" />
+                        <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-50 text-[#D97706]">
+                          <ClipboardCheck className="h-4 w-4" />
+                        </span>
                       )}
-                      <h4 className="text-sm font-semibold text-slate-900">
-                        {pending.action_label ?? '业务办理确认单'}
-                      </h4>
+                      <div>
+                        <h4 className="text-[13.5px] font-semibold text-slate-900">
+                          {pending.action_label ?? '业务办理确认单'}
+                        </h4>
+                        <p className="text-[11px] text-slate-500">
+                          发起人：{pending.initiator_display_name ?? activeSession?.username} · 关键业务写操作需人工核准后落库
+                        </p>
+                      </div>
                     </div>
                     <span
-                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                      className={`park-badge ${
                         pending.risk_level === 'L2'
-                          ? 'bg-rose-100 text-rose-700'
-                          : 'bg-amber-100 text-amber-800'
+                          ? 'bg-rose-50 text-rose-700'
+                          : 'bg-amber-50 text-amber-800'
                       }`}
                     >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          pending.risk_level === 'L2' ? 'bg-rose-500' : 'bg-amber-500'
+                        }`}
+                      />
                       {pending.risk_level === 'L2' ? '需管理员核准' : '待本人确认'}
                     </span>
                   </div>
 
-                  <div className="mt-3 rounded-xl border border-slate-200/80 bg-white p-3.5">
-                    <div className="mb-2.5 flex items-center justify-between">
-                      <span className="text-xs font-semibold text-slate-700">单据明细核对</span>
-                      <button
-                        type="button"
-                        onClick={() => setEditMode((v) => !v)}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                        {editMode ? '完成修改' : '调整单据内容'}
-                      </button>
+                  {/* 单据明细核对区 */}
+                  <div className="space-y-4 py-4 pl-5 pr-5">
+                    <div className="rounded-xl border border-slate-200/80 bg-[#F8FAFC] p-4">
+                      <div className="mb-3 flex items-center justify-between">
+                        <span className="text-xs font-semibold text-slate-700">单据明细核对</span>
+                        <button
+                          type="button"
+                          onClick={() => setEditMode((v) => !v)}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-[#1E40AF] transition-colors hover:text-[#1E3A8A]"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                          {editMode ? '完成修改' : '调整单据内容'}
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        {Object.entries(draftFields).map(([key, val]) => (
+                          <div key={key} className="text-xs">
+                            <label className="block text-[11px] font-medium text-slate-500">
+                              {FIELD_LABELS[key] ?? key}
+                            </label>
+                            {editMode ? (
+                              <input
+                                value={val}
+                                onChange={(e) =>
+                                  setDraftFields((prev) => ({ ...prev, [key]: e.target.value }))
+                                }
+                                className="park-input mt-1 w-full"
+                              />
+                            ) : (
+                              <div className="park-num mt-1 rounded-lg border border-slate-200/70 bg-white px-3 py-1.5 font-medium text-slate-800">
+                                {val || '—'}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                      {Object.entries(draftFields).map(([key, val]) => (
-                        <div key={key} className="text-xs">
-                          <label className="block text-[11px] text-slate-500">
-                            {FIELD_LABELS[key] ?? key}
-                          </label>
-                          {editMode ? (
-                            <input
-                              value={val}
-                              onChange={(e) =>
-                                setDraftFields((prev) => ({ ...prev, [key]: e.target.value }))
-                              }
-                              className="mt-1 w-full rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
-                            />
-                          ) : (
-                            <div className="mt-0.5 rounded-lg bg-slate-50 px-2.5 py-1.5 font-medium text-slate-800">
-                              {val || '—'}
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
 
-                  <div className="mt-3 space-y-2.5">
                     <input
                       value={decisionComment}
                       onChange={(e) => setDecisionComment(e.target.value)}
                       placeholder="补充审批或办理备注（选填）"
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none"
+                      className="park-input w-full"
                     />
 
                     {!canDecideCurrent && (
-                      <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                      <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-700">
                         当前账号暂无此单据的审批权限，请联系{' '}
                         <strong>
                           {pending.risk_level === 'L1'
@@ -511,12 +620,12 @@ export function ChatWorkbenchPage({
                       </div>
                     )}
 
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
                       <button
                         type="button"
                         disabled={deciding || !canDecideCurrent}
                         onClick={() => void handleApprovalDecision('approve')}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="park-btn-primary"
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         {pending.risk_level === 'L2' ? '同意并执行' : '确认提交'}
@@ -532,7 +641,7 @@ export function ChatWorkbenchPage({
                           }
                           void handleApprovalDecision('modify');
                         }}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="park-btn-secondary"
                       >
                         <Edit3 className="h-3.5 w-3.5" />
                         {editMode ? '保存修改并重新核验' : '修改内容'}
@@ -542,7 +651,7 @@ export function ChatWorkbenchPage({
                         type="button"
                         disabled={deciding || !canDecideCurrent}
                         onClick={() => void handleApprovalDecision('reject')}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/90 bg-white px-3.5 py-2 text-xs font-medium text-rose-600 transition-colors hover:border-rose-200 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <XCircle className="h-3.5 w-3.5" />
                         取消
@@ -551,40 +660,47 @@ export function ChatWorkbenchPage({
                   </div>
                 </div>
               )}
+
+              <div ref={bottomAnchorRef} />
             </div>
           )}
         </div>
 
-        {/* 底部极简输入框 */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleSend();
-          }}
-          className="border-t border-slate-100 bg-white px-5 py-3.5"
-        >
-          <div className="mx-auto flex max-w-3xl gap-2.5">
-            <input
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              disabled={sending || activeSession?.status === 'waiting_hitl'}
-              placeholder={
-                activeSession?.status === 'waiting_hitl'
-                  ? '请先在上方完成当前待确认业务单据，或点击左侧「开启新对话」'
-                  : '输入经营查询、空间推荐、政策咨询或服务报修需求…'
-              }
-              className="flex-1 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-2.5 text-xs text-slate-900 transition-colors focus:border-indigo-500 focus:bg-white focus:outline-none disabled:opacity-60"
-            />
-            <button
-              type="submit"
-              disabled={sending || !inputText.trim() || activeSession?.status === 'waiting_hitl'}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-semibold text-white shadow-2xs transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Send className="h-3.5 w-3.5" />
-              {sending ? '处理中' : '发送'}
-            </button>
-          </div>
-        </form>
+        {/* 底部悬浮质感输入胶囊 */}
+        <div className="shrink-0 bg-gradient-to-t from-white via-white to-white/80 px-5 pb-4 pt-2 sm:px-8">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSend();
+            }}
+            className="mx-auto max-w-3xl"
+          >
+            <div className="flex items-center gap-2 rounded-2xl border border-slate-200/90 bg-white p-1.5 pl-4 shadow-[0_4px_18px_rgba(15,23,42,0.06)] transition-all focus-within:border-[#1E40AF] focus-within:ring-4 focus-within:ring-blue-900/[0.08]">
+              <input
+                value={inputText}
+                onChange={(e) => setInputText(e.target.value)}
+                disabled={sending || activeSession?.status === 'waiting_hitl'}
+                placeholder={
+                  activeSession?.status === 'waiting_hitl'
+                    ? '请先在上方完成待确认业务单据，或点击左侧「开启新对话」'
+                    : '输入经营查询、空置选址推荐、现行政策检索或服务报修需求…'
+                }
+                className="flex-1 bg-transparent py-2 text-[13.5px] text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-60"
+              />
+              <button
+                type="submit"
+                disabled={sending || !inputText.trim() || activeSession?.status === 'waiting_hitl'}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#1E40AF] px-4 text-xs font-semibold text-white shadow-xs transition-all hover:bg-[#1E3A8A] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 disabled:shadow-none"
+              >
+                <ArrowUp className="h-4 w-4" />
+                <span>{sending ? '处理中' : '发送'}</span>
+              </button>
+            </div>
+            <div className="mt-1.5 text-center text-[10.5px] text-slate-400">
+              按 Enter 发送指令 · 关键写操作（建招商任务 / 提交工单 / 派单 / 结案）均经人工确认后生效
+            </div>
+          </form>
+        </div>
       </section>
     </div>
   );
